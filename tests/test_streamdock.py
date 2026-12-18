@@ -372,6 +372,16 @@ class Gui(unittest.TestCase):
                                    token=False)[0], 403)
         self.assertFalse(os.path.exists(self.cfg))
 
+    def test_one_time_open_link(self):
+        self.srv.nonce = "abc123"
+        opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
+        self.assertEqual(self.call("/open/wrong", token=False)[0], 403)
+        self.srv.nonce = "abc123"            # a wrong guess burns the link
+        with opener.open(self.base + "/open/abc123", timeout=5) as r:
+            self.assertIn("X-Token", r.read().decode())      # landed on the editor page
+        self.assertEqual(self.call("/open/abc123", token=False)[0], 403)   # works once
+        self.assertEqual(self.call("/open/", token=False)[0], 403)
+
     def test_save_load_preview_icon(self):
         cfg = {"settings": {"brightness": 40}, "pages": {"main": {"keys": {"3": {
             "label": "Hi", "command": "true", "bogus": "dropped"}}}}}

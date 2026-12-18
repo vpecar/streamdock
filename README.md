@@ -27,7 +27,9 @@ sizes, and are not supported yet.
 
 ## Install
 
-### Debian, Ubuntu, Linux Mint (.deb)
+### Debian 12+, Ubuntu 23.04+, Linux Mint 22+ (.deb)
+
+Older releases ship Python 3.10 or earlier, which is too old (3.11 is needed).
 
 Download `streamdock_<version>_all.deb` from the
 [releases page](https://github.com/vpecar/streamdock/releases), or build it yourself

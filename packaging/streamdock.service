@@ -1,5 +1,7 @@
 [Unit]
 Description=Mirabox Stream Dock daemon
+# people only: not the login-screen account, root or other system users
+ConditionUser=!@system
 
 [Service]
 ExecStart=/usr/bin/streamdockctl run

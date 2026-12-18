@@ -1,7 +1,6 @@
 """Local web UI for editing the Stream Dock config (streamdockctl gui)."""
 from __future__ import annotations
 
-import atexit
 import base64
 import hashlib
 import hmac
@@ -114,6 +113,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path.startswith("/open/") and self.headers.get("Host", "") in self.server.hosts:
+            with self.server.apps_lock:          # single use
+                nonce, self.server.nonce = self.server.nonce, ""
+            if nonce and hmac.compare_digest(url.path[6:].encode(), nonce.encode()):
+                self.send_response(303)
+                self.send_header("Location", f"/?t={self.server.token}")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
         if not self._authorised(url):
             return self._send(403, b"forbidden - open the link printed by streamdockctl gui",
                               "text/plain")
@@ -196,19 +206,13 @@ def _wire(cfg: dict) -> dict:
     return {"settings": cfg["settings"], "pages": [[k, v] for k, v in cfg["pages"].items()]}
 
 
-def _open_browser(url: str) -> None:
-    """Open url without putting the token on a command line other users can read."""
-    run_dir = os.environ.get("XDG_RUNTIME_DIR")
-    if not run_dir or not os.path.isdir(run_dir):
-        print("open the link above in your browser", flush=True)
-        return
-    path = os.path.join(run_dir, f"streamdock-gui-{os.getpid()}.html")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write('<!DOCTYPE html><meta charset="utf-8"><meta name="referrer" '
-                f'content="no-referrer"><script>location.replace({json.dumps(url)})</script>')
-    atexit.register(lambda: os.path.exists(path) and os.unlink(path))
-    webbrowser.open("file://" + path)
+def _open_browser(srv) -> None:
+    """Open the editor without putting the token on a command line other users can read.
+
+    The browser gets a link that works once; the server swaps it for the real one.
+    """
+    srv.nonce = secrets.token_urlsafe(24)
+    webbrowser.open(f"http://127.0.0.1:{srv.server_address[1]}/open/{srv.nonce}")
 
 
 def make_server(config_path: str, port: int = 0) -> ThreadingHTTPServer:
@@ -219,6 +223,7 @@ def make_server(config_path: str, port: int = 0) -> ThreadingHTTPServer:
     srv.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     srv.last_seen, srv.bye_at = time.monotonic(), 0.0
     srv.apps, srv.apps_lock = None, threading.Lock()
+    srv.nonce = ""
     srv.config_path = os.path.abspath(os.path.expanduser(config_path))
     srv.icon_dir = os.path.join(os.path.dirname(srv.config_path), "icons")
     with open(os.path.join(os.path.dirname(__file__), "gui.html"), encoding="utf-8") as f:
@@ -249,7 +254,7 @@ def serve(config_path: str, port: int = 0, open_browser: bool = True,
     print(f"Stream Dock editor: {url}\nediting {srv.config_path} - Ctrl+C to quit",
           flush=True)
     if open_browser:
-        _open_browser(url)
+        _open_browser(srv)
     if exit_when_closed:
         threading.Thread(target=_watch, args=(srv,), daemon=True).start()
     try:

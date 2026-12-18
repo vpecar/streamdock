@@ -1,12 +1,17 @@
 #!/bin/sh
 set -e
 launcher=/usr/share/applications/streamdock-editor.desktop
+state=/var/lib/streamdock
+first=no
+[ -e "$state/installed" ] || first=yes
 
-# Run a command as a logged-in user, inside their session (never as root in their files).
+# Run a command as a user. It gets no terminal, no input and a time limit, so nothing a
+# user has in their own files can stall or talk to the package manager.
 as_user() {  # as_user NAME UID HOME command...
     name=$1; uid=$2; home=$3; shift 3
-    runuser -u "$name" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+    timeout 20 runuser -u "$name" -- setsid -w env HOME="$home" \
+        XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@" </dev/null >/dev/null 2>&1
 }
 
 if [ "$1" = configure ]; then
@@ -15,31 +20,43 @@ if [ "$1" = configure ]; then
         udevadm trigger --subsystem-match=hidraw --action=add || true
     fi
     /usr/bin/python3 -m compileall -q /usr/lib/streamdock >/dev/null 2>&1 || true
-    command -v update-desktop-database >/dev/null && update-desktop-database -q || true
-    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
-
-    # start at login for every user (only creates a symlink, works without a running systemd)
-    command -v systemctl >/dev/null && systemctl --global enable streamdock.service >/dev/null 2>&1 || true
-    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
-        # start (or restart on upgrade) for everyone who is logged in right now
-        loginctl list-users --no-legend 2>/dev/null | while read -r uid name _; do
-            [ "$uid" -ge 1000 ] 2>/dev/null || continue
-            home=$(getent passwd "$name" | cut -d: -f6)
-            [ -d "$home" ] && [ -S "/run/user/$uid/bus" ] || continue
-            as_user "$name" "$uid" "$home" systemctl --user daemon-reload || true
-            as_user "$name" "$uid" "$home" systemctl --user restart streamdock.service || true
-            # desktop shortcut, on first install only (so deleting it sticks)
-            if [ -z "$2" ]; then
-                as_user "$name" "$uid" "$home" sh -c '
-                    d=$(xdg-user-dir DESKTOP 2>/dev/null) || exit 0
-                    [ -d "$d" ] && [ "$d" != "$HOME" ] || exit 0
-                    f="$d/streamdock-editor.desktop"
-                    [ -e "$f" ] || [ -L "$f" ] && exit 0
-                    cp "$1" "$f" && chmod 755 "$f"
-                    gio set "$f" metadata::trusted true 2>/dev/null || true
-                ' sh "$launcher" || true
-            fi
-        done
+    if command -v update-desktop-database >/dev/null; then update-desktop-database -q || true; fi
+    if command -v gtk-update-icon-cache >/dev/null; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
     fi
+
+    if command -v systemctl >/dev/null; then
+        # start at login for every user; first install only, so a later
+        # "systemctl --global disable streamdock" is respected by upgrades
+        if [ "$first" = yes ]; then
+            systemctl --global enable streamdock.service >/dev/null 2>&1 || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            users=$(loginctl list-users --no-legend 2>/dev/null || true)
+            printf '%s\n' "$users" | while read -r uid name _; do
+                [ "$uid" -ge 1000 ] 2>/dev/null || continue
+                home=$(getent passwd "$name" | cut -d: -f6)
+                [ -d "$home" ] && [ -S "/run/user/$uid/bus" ] || continue
+                as_user "$name" "$uid" "$home" systemctl --user daemon-reload || true
+                if [ "$first" = yes ]; then
+                    as_user "$name" "$uid" "$home" systemctl --user restart streamdock.service || true
+                    # desktop shortcut, once: deleting it sticks across upgrades
+                    as_user "$name" "$uid" "$home" sh -c '
+                        d=$(xdg-user-dir DESKTOP 2>/dev/null) || exit 0
+                        d=${d%/}
+                        [ -n "$d" ] && [ -d "$d" ] && [ "$d" != "${HOME%/}" ] || exit 0
+                        f="$d/streamdock-editor.desktop"
+                        if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi
+                        cp "$1" "$f" && chmod 755 "$f"
+                        gio set "$f" metadata::trusted true 2>/dev/null || true
+                    ' sh "$launcher" || true
+                else
+                    # upgrade: only restart where it is running
+                    as_user "$name" "$uid" "$home" systemctl --user try-restart streamdock.service || true
+                fi
+            done
+        fi
+    fi
+    mkdir -p "$state" && : > "$state/installed"
 fi
 exit 0

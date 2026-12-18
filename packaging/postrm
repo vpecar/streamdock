@@ -1,6 +1,7 @@
 #!/bin/sh
 set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
-    command -v udevadm >/dev/null && udevadm control --reload || true
+    rm -rf /var/lib/streamdock
+    if command -v udevadm >/dev/null; then udevadm control --reload || true; fi
 fi
 exit 0
