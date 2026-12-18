@@ -1,0 +1,2 @@
+# Mirabox Stream Dock 293S (5548:6670): let the logged-in user open its hidraw node
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="5548", ATTRS{idProduct}=="6670", TAG+="uaccess"

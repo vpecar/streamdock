@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    command -v udevadm >/dev/null && udevadm control --reload || true
+fi
+exit 0

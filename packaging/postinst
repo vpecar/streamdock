@@ -1,0 +1,45 @@
+#!/bin/sh
+set -e
+launcher=/usr/share/applications/streamdock-editor.desktop
+
+# Run a command as a logged-in user, inside their session (never as root in their files).
+as_user() {  # as_user NAME UID HOME command...
+    name=$1; uid=$2; home=$3; shift 3
+    runuser -u "$name" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+}
+
+if [ "$1" = configure ]; then
+    if command -v udevadm >/dev/null; then
+        udevadm control --reload || true
+        udevadm trigger --subsystem-match=hidraw --action=add || true
+    fi
+    /usr/bin/python3 -m compileall -q /usr/lib/streamdock >/dev/null 2>&1 || true
+    command -v update-desktop-database >/dev/null && update-desktop-database -q || true
+    command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+
+    # start at login for every user (only creates a symlink, works without a running systemd)
+    command -v systemctl >/dev/null && systemctl --global enable streamdock.service >/dev/null 2>&1 || true
+    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+        # start (or restart on upgrade) for everyone who is logged in right now
+        loginctl list-users --no-legend 2>/dev/null | while read -r uid name _; do
+            [ "$uid" -ge 1000 ] 2>/dev/null || continue
+            home=$(getent passwd "$name" | cut -d: -f6)
+            [ -d "$home" ] && [ -S "/run/user/$uid/bus" ] || continue
+            as_user "$name" "$uid" "$home" systemctl --user daemon-reload || true
+            as_user "$name" "$uid" "$home" systemctl --user restart streamdock.service || true
+            # desktop shortcut, on first install only (so deleting it sticks)
+            if [ -z "$2" ]; then
+                as_user "$name" "$uid" "$home" sh -c '
+                    d=$(xdg-user-dir DESKTOP 2>/dev/null) || exit 0
+                    [ -d "$d" ] && [ "$d" != "$HOME" ] || exit 0
+                    f="$d/streamdock-editor.desktop"
+                    [ -e "$f" ] || [ -L "$f" ] && exit 0
+                    cp "$1" "$f" && chmod 755 "$f"
+                    gio set "$f" metadata::trusted true 2>/dev/null || true
+                ' sh "$launcher" || true
+            fi
+        done
+    fi
+fi
+exit 0

@@ -1,0 +1,113 @@
+# Stream Dock config. Copy to ~/.config/streamdock/config.toml
+# The daemon reloads this file automatically when it changes.
+#
+# Keys are numbered 0-14, left to right, top to bottom (3 rows x 5 columns).
+# The three display-only slots beside the keys are strip.0 - strip.2.
+#
+# Per key:
+#   label = "text"            text ("\n" for a new line)
+#   icon  = "~/path/icon.png" image file (PNG with transparency works), or
+#           "builtin:play"    one of the built-in icons (drawn in the text colour), or
+#           "glyph:🔥"         any character of an installed font, e.g. an emoji;
+#                             "glyph:★@DejaVu Sans" picks the font
+#   bg / fg = "#rrggbb"       colours
+#   font = "DejaVu Sans"      font family (fontconfig name) or path to a .ttf file
+#   font_size = 20            text size in pixels; leave out to fit automatically
+#   live = "shell command"    label is the command's output, refreshed every `interval` seconds
+#   app = "firefox.desktop"   open an installed application; the key shows its icon
+#                             unless you set `icon` yourself
+#   command = "shell command" run on press (or a list of commands)
+#   keys = "ctrl+alt+t"       send a key combo (xdotool syntax; several separated by spaces)
+#   text = "hello"            type text
+#   page = "name"             switch page
+#   brightness = "+10"        change brightness ("+10", "-10" or "70")
+# If a key has several actions they all run. The display slots only take the
+# appearance options (label, icon, colours, font, live).
+#
+# [settings] holds brightness (0-100), default_page, and default bg / fg / font for
+# all keys. strip_side = "left" or "right" only changes how the editor draws the dock.
+
+[settings]
+brightness = 60
+default_page = "main"
+bg = "#101018"
+fg = "#ffffff"
+
+[pages.main.keys.0]
+label = "Term"
+bg = "#1b3a2b"
+command = "x-terminal-emulator"
+
+[pages.main.keys.1]
+label = "Files"
+bg = "#3a2f1b"
+command = "xdg-open ~"
+
+[pages.main.keys.2]
+label = "Web"
+bg = "#1b2a3a"
+command = "xdg-open https://duckduckgo.com"
+
+[pages.main.keys.5]
+icon = "builtin:previous"
+keys = "XF86AudioPrev"
+
+[pages.main.keys.6]
+icon = "builtin:play-pause"
+keys = "XF86AudioPlay"
+
+[pages.main.keys.7]
+icon = "builtin:next"
+keys = "XF86AudioNext"
+
+[pages.main.keys.8]
+icon = "builtin:volume-down"
+keys = "XF86AudioLowerVolume"
+
+[pages.main.keys.9]
+icon = "builtin:volume-up"
+keys = "XF86AudioRaiseVolume"
+
+[pages.main.keys.10]
+icon = "builtin:mute"
+bg = "#3a1b1b"
+keys = "XF86AudioMute"
+
+[pages.main.keys.12]
+label = "Dim"
+brightness = "-20"
+
+[pages.main.keys.13]
+label = "Bright"
+brightness = "+20"
+
+[pages.main.keys.14]
+label = "More\n>"
+bg = "#2a1b3a"
+page = "tools"
+
+[pages.main.strip.0]
+live = "date +%H:%M"
+interval = 10
+
+[pages.main.strip.1]
+live = "date '+%a\n%d %b'"
+interval = 60
+
+# ---- second page ----
+[pages.tools.keys.0]
+label = "Lock"
+command = "loginctl lock-session"
+
+[pages.tools.keys.1]
+label = "Shot"
+keys = "Print"
+
+[pages.tools.keys.2]
+live = "awk '{printf \"load\\n%s\", $1}' /proc/loadavg"
+interval = 5
+
+[pages.tools.keys.14]
+label = "<\nBack"
+bg = "#2a1b3a"
+page = "main"

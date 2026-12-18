@@ -1,0 +1,133 @@
+# StreamDock for Linux
+
+<img src="assets/streamdock.png" width="120" alt="StreamDock logo">
+
+Linux driver, daemon and key editor for the **Mirabox Stream Dock 293S**
+(USB `5548:6670`, also sold under the HOTSPOTEKUSB, FHOOU and Soomfon names):
+15 LCD keys plus 3 small display-only slots.
+
+Pure Python over `hidraw`. No kernel module, and no dependencies beyond
+Python 3.11+ and Pillow.
+
+- **Driver** (`streamdock.StreamDock`): key images, brightness, sleep/wake, key events.
+- **Daemon** (`streamdockctl run`): pages of keys defined in a TOML file. A key can show a
+  label, an icon or the live output of a command, and on press can run a command, send a
+  key combo, type text, switch page or change brightness. Reloads the config when it
+  changes and reconnects after a replug.
+- **Editor** (`streamdockctl gui`): a local web page for laying out keys, with previews
+  rendered exactly as the dock shows them. Pick what a key does from one list (open an
+  installed application, a website, a shortcut, media and volume keys, page switch, ...)
+  and its icon from a built-in set, your applications' icons, or any emoji or symbol in
+  your installed fonts. A key tied to an application shows that application's icon
+  unless you give it another one.
+
+Tested on one unit with firmware `V2.293S.00.003` on X11 (Linux Mint / Cinnamon).
+Other Mirabox / Ajazz models use a similar protocol but different key maps and image
+sizes, and are not supported yet.
+
+## Install
+
+### Debian, Ubuntu, Linux Mint (.deb)
+
+Download `streamdock_<version>_all.deb` from the
+[releases page](https://github.com/vpecar/streamdock/releases), or build it yourself
+(below), then:
+
+```sh
+sudo apt install ./streamdock_0.1.0_all.deb
+```
+
+This installs the driver and the `streamdockctl` command, the udev rule that lets you
+open the device, a background service that starts at login, and a **Stream Dock** entry
+in the applications menu (plus a shortcut on the desktop of whoever is logged in). Plug
+the dock in, open **Stream Dock** and set up your keys. Your settings live in
+`~/.config/streamdock/config.toml`; a starter layout is created on first run.
+
+Remove it with `sudo apt remove streamdock`.
+
+### Build the .deb
+
+```sh
+git clone https://github.com/vpecar/streamdock && cd streamdock
+sudo apt install dpkg-dev python3-pil
+packaging/build-deb.sh          # writes dist/streamdock_<version>_all.deb
+```
+
+### Run from a checkout
+
+```sh
+git clone https://github.com/vpecar/streamdock && cd streamdock
+sudo apt install python3-pil xdotool     # xdotool is only needed for key-combo/text actions
+./install.sh
+```
+
+`install.sh` installs the udev rule (this step uses `sudo`), copies
+`config.example.toml` to `~/.config/streamdock/config.toml` if you have no config yet,
+and enables a systemd user service that runs the daemon from the checkout, so keep the
+directory where it is. Run it again after `git pull`. Do not combine it with the .deb.
+In the commands below use `bin/streamdockctl` instead of `streamdockctl`.
+
+## Use
+
+```sh
+streamdockctl gui                 # edit keys in the browser (also "Stream Dock" in the app menu)
+streamdockctl info            # device and firmware
+streamdockctl monitor         # print key presses
+streamdockctl brightness 40
+streamdockctl text 0 "Hi"     # one-off text on key 0
+streamdockctl image 3 a.png   # one-off image on key 3
+systemctl --user restart streamdock
+journalctl --user -u streamdock -f
+```
+
+Keys are numbered 0–14, left to right and top to bottom; the display slots are 15–17 on
+the command line and `strip.0`–`strip.2` in the config. The config options are described
+at the top of [`config.example.toml`](config.example.toml).
+
+The editor rewrites the config file, so comments in a hand-written file are lost on the
+first save; the original is kept once as `config.toml.bak`. The editor listens on
+`127.0.0.1` only and needs the token in the link it prints, which is new on every start.
+Anyone who can read your config file or reach the editor with that token can make the
+daemon run commands as you, so treat both like a shell script of yours.
+
+## Notes and limits
+
+- Key combos and typed text go through `xdotool`, so they work on X11 only.
+- The firmware's boot-logo and firmware-update commands are deliberately not implemented:
+  they write to the device's flash and are reported to brick units.
+- Not tested yet: behaviour across suspend/resume, and whether the 80x80 size used for the
+  three display slots is exactly right.
+- Protocol notes are in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests     # no hardware needed
+```
+
+```python
+from streamdock import StreamDock
+from PIL import Image
+
+with StreamDock() as dock:
+    dock.on_key = lambda key, pressed: print(key, pressed)
+    dock.start(brightness=60)
+    dock.set_image(0, Image.open("icon.png"))
+    input("press keys, Enter to quit\n")
+```
+
+## Credits
+
+The protocol was worked out from existing open-source work, mainly
+[mirajazz](https://github.com/4ndv/mirajazz) /
+[opendeck-akp153](https://github.com/4ndv/opendeck-akp153) and the vendor's
+[StreamDock-Device-SDK](https://github.com/MiraboxSpace/StreamDock-Device-SDK).
+The other projects consulted are listed in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+
+## Support
+
+If this is useful to you, you can support the project: <https://paypal.me/mtstech>
+
+## License
+
+MIT

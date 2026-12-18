@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Stream Dock
+GenericName=Stream Dock Configurator
+Comment=Set up the keys of the Mirabox Stream Dock
+Exec=streamdockctl gui --exit-when-closed
+Icon=streamdock
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=streamdock;mirabox;macro;keys;
+StartupNotify=false

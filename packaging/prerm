@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+launcher=/usr/share/applications/streamdock-editor.desktop
+
+as_user() {
+    name=$1; uid=$2; home=$3; shift 3
+    runuser -u "$name" -- env HOME="$home" XDG_RUNTIME_DIR="/run/user/$uid" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+}
+
+if [ "$1" = remove ]; then
+    if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+        loginctl list-users --no-legend 2>/dev/null | while read -r uid name _; do
+            [ "$uid" -ge 1000 ] 2>/dev/null || continue
+            home=$(getent passwd "$name" | cut -d: -f6)
+            [ -d "$home" ] && [ -S "/run/user/$uid/bus" ] || continue
+            as_user "$name" "$uid" "$home" systemctl --user stop streamdock.service || true
+            # take back the desktop shortcut if it is still the one we put there
+            as_user "$name" "$uid" "$home" sh -c '
+                d=$(xdg-user-dir DESKTOP 2>/dev/null) || exit 0
+                f="$d/streamdock-editor.desktop"
+                [ -f "$f" ] && [ ! -L "$f" ] && cmp -s "$1" "$f" && rm -f "$f"
+                exit 0
+            ' sh "$launcher" || true
+        done
+    fi
+    command -v systemctl >/dev/null && systemctl --global disable streamdock.service >/dev/null 2>&1 || true
+fi
+if [ "$1" = remove ] || [ "$1" = upgrade ]; then
+    find /usr/lib/streamdock -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+fi
+exit 0

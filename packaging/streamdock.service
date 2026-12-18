@@ -1,0 +1,10 @@
+[Unit]
+Description=Mirabox Stream Dock daemon
+
+[Service]
+ExecStart=/usr/bin/streamdockctl run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream Dock</title>
+<link rel="icon" type="image/png" href="__LOGO__">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #14151a; --panel: #1d1f27; --panel2: #262934; --line: #343846;
+  --text: #e8e9ee; --dim: #9a9fb0; --accent: #6ea8ff; --danger: #ff7a7a; --ok: #6fd39a;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 system-ui, "Segoe UI", Ubuntu, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px;
+  border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+h1 { font-size: 16px; margin: 0; font-weight: 600; }
+.logo { border-radius: 8px; margin-right: -6px; }
+.donate { color: #ff9db0; text-decoration: none; border: 1px solid #5a3040; border-radius: 16px;
+  padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+.donate:hover { border-color: #ff9db0; background: rgba(255,157,176,.08); }
+.ver { color: var(--dim); font-size: 12px; }
+.path { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
+.spacer { flex: 1; }
+button, select, input, textarea { font: inherit; color: var(--text); }
+button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 12px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+button.primary:disabled { opacity: .45; cursor: default; }
+button.danger:hover { border-color: var(--danger); color: var(--danger); }
+button.small { padding: 3px 8px; font-size: 12px; }
+.row > button { flex: none; white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; flex-wrap: wrap; }
+.left { flex: 0 1 auto; min-width: 0; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
+.tab { border-radius: 16px; padding: 4px 14px; }
+.tab.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+.dock { display: inline-flex; gap: 18px; background: #0a0a0d; border: 1px solid var(--line);
+  border-radius: 18px; padding: 18px; max-width: 100%; overflow-x: auto; }
+.dock.left-strip { flex-direction: row-reverse; }
+.keys { display: grid; grid-template-columns: repeat(5, 92px); gap: 12px; }
+.strip { display: grid; grid-template-rows: repeat(3, 92px); gap: 12px; align-content: start;
+  padding-left: 18px; border-left: 1px dashed var(--line); }
+.dock.left-strip .strip { padding-left: 0; border-left: 0; padding-right: 18px; border-right: 1px dashed var(--line); }
+.slot { width: 92px; height: 92px; padding: 0; border-radius: 12px; border: 2px solid #2a2d38;
+  background: #000; overflow: hidden; position: relative; }
+.strip .slot { width: 86px; height: 86px; margin: 3px; border-radius: 6px; }
+.slot img { width: 100%; height: 100%; display: block; pointer-events: none; }
+.slot.sel { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(110,168,255,.3); }
+.slot.over { border-color: var(--ok); }
+.slot .num { position: absolute; left: 4px; top: 2px; font-size: 10px; color: rgba(255,255,255,.55);
+  text-shadow: 0 0 3px #000; }
+.hint { color: var(--dim); font-size: 12px; margin-top: 10px; max-width: 560px; }
+.global { margin-top: 18px; display: flex; gap: 18px; flex-wrap: wrap; align-items: end; }
+.editor { flex: 1 1 340px; max-width: 460px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px 18px; }
+.editor h2 { font-size: 15px; margin: 0 0 4px; }
+.editor h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim);
+  margin: 18px 0 8px; font-weight: 600; }
+label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+.f { margin-bottom: 10px; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > * { min-width: 0; }
+input[type=text], input[type=number], textarea, select { width: 100%; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+textarea { resize: vertical; min-height: 34px; font-family: inherit; }
+input.mono, textarea.mono { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 13px; }
+input[type=color] { width: 38px; height: 32px; padding: 2px; background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 6px; flex: none; }
+input[type=range] { width: 160px; accent-color: var(--accent); }
+.note { font-size: 12px; color: var(--dim); margin-top: 3px; }
+#status { font-size: 13px; color: var(--dim); min-width: 90px; text-align: right; }
+#status.err { color: var(--danger); } #status.ok { color: var(--ok); }
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 12px; padding: 16px 18px; width: min(720px, 92vw); max-height: 86vh; }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 16px 0 8px; }
+.phead input { flex: 1; }
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; }
+.pitem { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px;
+  background: var(--panel2); border-radius: 8px; font-size: 11px; color: var(--dim); min-width: 0; }
+.pitem img { width: 36px; height: 36px; object-fit: contain; }
+.glyphs { grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); max-height: 260px; overflow-y: auto; }
+.gitem { font-size: 26px; line-height: 1.15; padding: 6px 2px; background: var(--panel2); border-radius: 8px; }
+.pitem span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec { border-color: var(--danger) !important; color: var(--danger); }
+</style>
+</head>
+<body>
+<header>
+  <img class="logo" src="__LOGO__" alt="" width="34" height="34">
+  <h1>Stream Dock</h1>
+  <span class="ver">v__VERSION__</span>
+  <span class="path" id="path"></span>
+  <span class="spacer"></span>
+  <a class="donate" href="https://paypal.me/mtstech" target="_blank" rel="noopener noreferrer"
+     title="Support the project with a donation (opens PayPal)">♥ Donate</a>
+  <span id="status" role="status"></span>
+  <button id="revert">Revert</button>
+  <button id="save" class="primary" disabled>Save</button>
+</header>
+<main>
+  <section class="left">
+    <div class="tabs" id="tabs"></div>
+    <div class="dock" id="dock">
+      <div class="keys" id="keys"></div>
+      <div class="strip" id="strip"></div>
+    </div>
+    <p class="hint">Click a key to edit it. Drag one key onto another to swap them.
+      The three small slots are display-only. Saving updates the dock within a second.</p>
+    <div class="global">
+      <div><label for="bright">Brightness <span id="brightv"></span></label>
+        <input type="range" id="bright" min="0" max="100" step="1"></div>
+      <div><label for="defpage">Start page</label><select id="defpage"></select></div>
+      <div><label>Default colours</label>
+        <div class="row"><input type="color" id="gbg" title="Default background">
+          <input type="color" id="gfg" title="Default text colour"></div></div>
+      <div><button class="small" id="flip" title="Match where the small slots are on your dock">Move strip to other side</button></div>
+    </div>
+  </section>
+
+  <section class="editor" id="editor">
+    <h2 id="etitle">Key</h2>
+    <div class="row"><button class="small danger" id="clearkey">Clear this key</button></div>
+
+    <h3>Appearance</h3>
+    <div class="f"><label for="label">Label</label>
+      <textarea id="label" rows="2" data-f="label" placeholder="Text shown on the key"></textarea></div>
+    <div class="f"><label for="icon">Icon</label>
+      <div class="row">
+        <button class="small" id="pick">Choose…</button>
+        <button class="small" id="upload">Upload…</button>
+        <button class="small" id="iconclear" title="Remove icon" aria-label="Remove icon">×</button>
+        <input type="file" id="file" accept="image/*" hidden></div>
+      <input type="text" class="mono" id="icon" data-f="icon" style="margin-top:6px"
+        placeholder="builtin:play, glyph:🔥, or a path to an image" aria-label="Icon name or path"></div>
+    <div class="f row">
+      <div><label for="bg">Background</label><div class="row">
+        <input type="color" id="bg"><button class="small" id="bgreset" title="Use default">×</button></div></div>
+      <div><label for="fg">Text colour</label><div class="row">
+        <input type="color" id="fg"><button class="small" id="fgreset" title="Use default">×</button></div></div>
+      <div style="flex:1"><label for="font_size">Text size</label>
+        <input type="number" id="font_size" data-f="font_size" min="8" max="80" placeholder="auto"></div>
+    </div>
+    <div class="f"><label for="live">Live text (shell command, output replaces the label)</label>
+      <div class="row"><input type="text" class="mono" id="live" data-f="live" placeholder="date +%H:%M">
+        <input type="number" id="interval" data-f="interval" min="1" placeholder="10" style="width:76px" title="Refresh every N seconds" aria-label="Refresh interval in seconds"></div></div>
+
+    <div id="actions">
+      <h3>When pressed</h3>
+      <div class="f"><label for="action">Action</label><select id="action"></select></div>
+      <div class="f" data-for="app custom"><label for="app">Application</label><select id="app" data-f="app"></select></div>
+      <div class="f" data-for="command custom"><label for="command">Command</label>
+        <textarea class="mono" id="command" rows="2" data-f="command" placeholder="firefox"></textarea>
+        <div class="note" id="cmdnote"></div></div>
+      <div class="f" data-for="url"><label for="url">Address or file</label>
+        <input type="text" id="url" placeholder="https://example.com  or  ~/Documents/notes.txt"></div>
+      <div class="f" data-for="keys custom"><label for="keys_">Keyboard shortcut</label>
+        <div class="row"><input type="text" class="mono" id="keys_" data-f="keys" placeholder="ctrl+alt+t">
+          <button class="small" id="record">Record</button></div>
+        <div class="note">Several shortcuts separated by spaces are sent one after another.</div></div>
+      <div class="f" data-for="text custom"><label for="text">Text to type</label>
+        <input type="text" id="text" data-f="text"></div>
+      <div class="f" data-for="page custom"><label for="page">Page</label>
+        <select id="page" data-f="page"></select></div>
+      <div class="f" data-for="bright custom"><label for="brightness">Brightness</label>
+        <input type="text" class="mono" id="brightness" data-f="brightness" placeholder="70, or +10 / -10 to step"></div>
+      <p class="note" id="actnote"></p>
+    </div>
+  </section>
+</main>
+
+<dialog id="picker" aria-label="Choose an icon">
+  <div class="row phead">
+    <input type="text" id="pfilter" placeholder="Search icons and applications" aria-label="Search">
+    <button id="pclose">Close</button></div>
+  <h3>Built-in</h3><div class="pgrid" id="pbuiltin"></div>
+  <h3>From a font</h3>
+  <div class="row"><select id="pfont" aria-label="Font"></select>
+    <input type="text" id="pchar" maxlength="16" placeholder="or paste any emoji / character" aria-label="Character">
+    <button class="small" id="puse">Use</button></div>
+  <div class="pgrid glyphs" id="pglyphs" style="margin-top:8px"></div>
+  <h3>Applications</h3><div class="pgrid" id="papps"><span class="note">Loading…</span></div>
+</dialog>
+
+<script>
+const TOKEN = "__TOKEN__";
+const KEYS = 15, STRIP = 3;
+const $ = id => document.getElementById(id);
+// cfg.pages is a Map: page names are user text and their order matters
+let cfg = null, page = "", sel = 0, dirty = false, changes = 0, urls = {};
+let apps = [], icons = [], fonts = [];   // installed applications and built-in icons, loaded once
+const modes = new Map();     // action chosen in the dropdown for a key that is still empty
+let recording = null;   // {page, slot} while the combo recorder is armed
+
+history.replaceState(null, "", "/");  // keep the token out of the address bar and history
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"X-Token": TOKEN, ...(opts.headers || {})}});
+  if (r.headers.get("Content-Type") === "image/png") return r.blob();
+  const j = await r.json().catch(() => ({error: "HTTP " + r.status}));
+  if (!r.ok || j.error) throw new Error(j.error || "HTTP " + r.status);
+  return j;
+}
+function status(msg, cls = "") { const s = $("status"); s.textContent = msg; s.className = cls; }
+function touch() { changes++; dirty = true; $("save").disabled = false; status("Unsaved changes"); }
+function clean() { dirty = false; $("save").disabled = true; }
+function adopt(wire) { cfg = {settings: wire.settings || {}, pages: new Map(wire.pages)}; }
+const pageNames = () => [...cfg.pages.keys()];
+
+const kindOf = slot => slot < KEYS ? "keys" : "strip";
+const idxOf = slot => String(slot < KEYS ? slot : slot - KEYS);
+function getSlot(slot, p = page) { return ((cfg.pages.get(p) || {})[kindOf(slot)] || {})[idxOf(slot)] || {}; }
+function setSlot(slot, val, p = page) {
+  const pg = cfg.pages.get(p), k = kindOf(slot);
+  if (!pg) return;
+  pg[k] = pg[k] || {};
+  if (val && Object.keys(val).length) pg[k][idxOf(slot)] = val; else delete pg[k][idxOf(slot)];
+}
+function eachKey(fn) {
+  for (const p of cfg.pages.values()) for (const k of Object.values(p.keys || {})) fn(k);
+}
+
+// ---- tiles ----
+let seq = {}, timers = {};
+async function refreshTile(slot) {
+  const my = seq[slot] = (seq[slot] || 0) + 1;
+  try {
+    const blob = await api("/api/preview", {method: "POST", body: JSON.stringify(
+      {key: getSlot(slot), settings: cfg.settings, strip: slot >= KEYS})});
+    if (seq[slot] !== my) return;
+    if (urls[slot]) URL.revokeObjectURL(urls[slot]);
+    urls[slot] = URL.createObjectURL(blob);
+    const img = document.querySelector(`.slot[data-slot="${slot}"] img`);
+    if (img) img.src = urls[slot];
+  } catch (e) { status(e.message, "err"); }
+}
+function refreshSoon(slot) {
+  clearTimeout(timers[slot]); timers[slot] = setTimeout(() => refreshTile(slot), 120);
+}
+function refreshAll() { for (let s = 0; s < KEYS + STRIP; s++) refreshTile(s); }
+
+function buildDock() {
+  for (const [host, from, n] of [[$("keys"), 0, KEYS], [$("strip"), KEYS, STRIP]]) {
+    host.textContent = "";
+    for (let s = from; s < from + n; s++) {
+      const b = document.createElement("button");
+      b.className = "slot"; b.dataset.slot = s; b.draggable = true;
+      b.setAttribute("aria-label", s < KEYS ? `Key ${s}` : `Display slot ${s - KEYS}`);
+      const img = document.createElement("img"); img.alt = "";
+      const num = document.createElement("span"); num.className = "num";
+      num.textContent = s < KEYS ? s : "S" + (s - KEYS);
+      b.append(img, num);
+      b.onclick = () => select(s);
+      b.ondragstart = e => e.dataTransfer.setData("text/plain", String(s));
+      b.ondragover = e => { e.preventDefault(); b.classList.add("over"); };
+      b.ondragleave = () => b.classList.remove("over");
+      b.ondrop = e => {
+        e.preventDefault(); b.classList.remove("over");
+        const from = parseInt(e.dataTransfer.getData("text/plain"), 10);
+        if (isNaN(from) || from === s || kindOf(from) !== kindOf(s)) return;
+        const a = getSlot(from), c = getSlot(s);
+        setSlot(from, c); setSlot(s, a);
+        modes.delete(page + "\n" + from); modes.delete(page + "\n" + s);
+        touch(); refreshTile(from); refreshTile(s); select(s);
+      };
+      host.append(b);
+    }
+  }
+}
+
+// ---- pages ----
+function showPage(name, slot = sel) { page = name; renderTabs(); refreshAll(); select(slot); }
+function renderTabs() {
+  const t = $("tabs"); t.textContent = "";
+  for (const name of pageNames()) {
+    const b = document.createElement("button");
+    b.className = "tab" + (name === page ? " on" : ""); b.textContent = name;
+    b.onclick = () => showPage(name);
+    t.append(b);
+  }
+  const mk = (txt, fn, cls = "small") => { const b = document.createElement("button");
+    b.className = cls; b.textContent = txt; b.onclick = fn; t.append(b); };
+  mk("+ Page", addPage); mk("Rename", renamePage); mk("Delete", deletePage, "small danger");
+  const dp = $("defpage"); dp.textContent = "";
+  for (const name of pageNames()) dp.append(new Option(name, name));
+  dp.value = cfg.pages.has(cfg.settings.default_page) ? cfg.settings.default_page : pageNames()[0];
+}
+function askName(msg, def = "") {
+  // Array.from splits by code point, so cutting cannot leave half an emoji
+  const n = Array.from((prompt(msg, def) || "").trim()).slice(0, 40).join("").trim();
+  if (!n || n === def) return null;
+  if (cfg.pages.has(n)) { alert(`A page called "${n}" already exists.`); return null; }
+  return n;
+}
+function addPage() {
+  const n = askName("Name of the new page:"); if (!n) return;
+  cfg.pages.set(n, {}); touch(); showPage(n, 0);
+}
+function renamePage() {
+  const n = askName(`Rename page "${page}" to:`, page); if (!n) return;
+  cfg.pages = new Map([...cfg.pages].map(([k, v]) => [k === page ? n : k, v]));
+  modes.clear();
+  eachKey(k => { if (k.page === page) k.page = n; });
+  if (cfg.settings.default_page === page) cfg.settings.default_page = n;
+  touch(); showPage(n);
+}
+function deletePage() {
+  if (cfg.pages.size < 2) { alert("This is the only page."); return; }
+  if (!confirm(`Delete page "${page}" and all its keys?`)) return;
+  cfg.pages.delete(page); modes.clear();
+  eachKey(k => { if (k.page === page) delete k.page; });
+  const first = pageNames()[0];
+  if (cfg.settings.default_page === page) cfg.settings.default_page = first;
+  touch(); showPage(first, 0);
+}
+
+// ---- editor ----
+const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : d;
+function setSelect(el, value, missingNote = "") {
+  // show values the list does not offer (hand-written config) instead of hiding them
+  el.querySelectorAll("option[data-extra]").forEach(o => o.remove());
+  if (value && ![...el.options].some(o => o.value === value)) {
+    const o = new Option(value + missingNote, value); o.dataset.extra = "1"; el.append(o);
+  }
+  el.value = value || "";
+}
+function select(slot) {
+  stopRec();
+  sel = slot;
+  document.querySelectorAll(".slot").forEach(b => b.classList.toggle("sel", +b.dataset.slot === slot));
+  const k = getSlot(slot), strip = slot >= KEYS;
+  $("etitle").textContent = strip ? `Display slot ${slot - KEYS} · ${page}` : `Key ${slot} · ${page}`;
+  $("actions").hidden = strip;
+  const pg = $("page"); pg.textContent = ""; pg.append(new Option("—", ""));
+  for (const name of pageNames()) pg.append(new Option(name, name));
+  document.querySelectorAll("[data-f]").forEach(el => {
+    let v = k[el.dataset.f];
+    if (Array.isArray(v)) v = v.join("\n");
+    v = v == null ? "" : String(v);
+    if (el.id === "page") setSelect(el, v, " (missing page)");
+    else if (el.id !== "app") el.value = v;   // the application list is filled by showAction
+  });
+  $("cmdnote").textContent = Array.isArray(k.command)
+    ? "This key has a list of commands: each line is started separately, at the same time."
+    : "Runs as one shell script; several lines are fine.";
+  $("bg").value = hex(k.bg, hex(cfg.settings.bg, "#000000"));
+  $("fg").value = hex(k.fg, hex(cfg.settings.fg, "#ffffff"));
+  showAction(k);
+}
+
+// ---- actions ----
+const ACTION_FIELDS = ["app", "command", "keys", "text", "page", "brightness"];
+const PRESETS = [
+  ["play", "Play / Pause", "Media", {keys: "XF86AudioPlay"}, "play-pause"],
+  ["next", "Next track", "Media", {keys: "XF86AudioNext"}, "next"],
+  ["prev", "Previous track", "Media", {keys: "XF86AudioPrev"}, "previous"],
+  ["stopm", "Stop playback", "Media", {keys: "XF86AudioStop"}, "stop"],
+  ["volup", "Volume up", "Volume", {keys: "XF86AudioRaiseVolume"}, "volume-up"],
+  ["voldown", "Volume down", "Volume", {keys: "XF86AudioLowerVolume"}, "volume-down"],
+  ["mute", "Mute", "Volume", {keys: "XF86AudioMute"}, "mute"],
+  ["micmute", "Mute microphone", "Volume", {keys: "XF86AudioMicMute"}, "mic-off"],
+  ["copy", "Copy", "Shortcuts", {keys: "ctrl+c"}, "copy"],
+  ["paste", "Paste", "Shortcuts", {keys: "ctrl+v"}, "paste"],
+  ["cut", "Cut", "Shortcuts", {keys: "ctrl+x"}, "edit"],
+  ["undo", "Undo", "Shortcuts", {keys: "ctrl+z"}, "refresh"],
+  ["shot", "Screenshot", "System", {keys: "Print"}, "camera"],
+  ["lock", "Lock screen", "System", {command: "loginctl lock-session"}, "lock"],
+  ["brup", "Dock brightness up", "Stream Dock", {brightness: "+20"}, "sun"],
+  ["brdown", "Dock brightness down", "Stream Dock", {brightness: "-20"}, "moon"],
+].map(([id, label, group, fields, icon]) => ({id, label, group, fields, icon}));
+const ACTIONS = [
+  {id: "none", label: "Nothing", group: ""},
+  {id: "app", label: "Open application", group: "Launch"},
+  {id: "url", label: "Open website or file", group: "Launch"},
+  {id: "command", label: "Run command", group: "Launch"},
+  {id: "keys", label: "Keyboard shortcut", group: "Keyboard"},
+  {id: "text", label: "Type text", group: "Keyboard"},
+  ...PRESETS,
+  {id: "page", label: "Switch page", group: "Stream Dock"},
+  {id: "bright", label: "Set dock brightness", group: "Stream Dock"},
+  {id: "custom", label: "Several actions at once", group: "Advanced"},
+];
+function buildActions() {
+  const sel = $("action"); let group = null, host = sel;
+  for (const a of ACTIONS) {
+    if (a.group !== group) {
+      group = a.group; host = sel;
+      if (group) { host = document.createElement("optgroup"); host.label = group; sel.append(host); }
+    }
+    host.append(new Option(a.label, a.id));
+  }
+}
+const shq = s => "'" + s.replace(/'/g, "'\\''") + "'";
+function parseUrl(cmd) {   // the target of a command written by "Open website or file"
+  const m = /^xdg-open (~\/)?'((?:[^']|'\\'')*)'$/.exec(typeof cmd === "string" ? cmd : "");
+  return m ? (m[1] || "") + m[2].replace(/'\\''/g, "'") : null;
+}
+function urlCommand(target) {   // ~/ stays outside the quotes so the shell expands it
+  if (!target) return "";
+  return target.startsWith("~/") ? "xdg-open ~/" + shq(target.slice(2)) : "xdg-open " + shq(target);
+}
+const mkey = () => page + "\n" + sel;
+function detect(k) {
+  const set = ACTION_FIELDS.filter(f => k[f] != null && k[f] !== "");
+  if (!set.length) return "none";
+  if (set.length > 1) return "custom";
+  const f = set[0], v = k[f];
+  const preset = PRESETS.find(p => p.fields[f] === v);
+  if (preset) return preset.id;
+  if (f === "command") {
+    if (Array.isArray(v)) return "command";
+    return parseUrl(v) != null ? "url" : "command";
+  }
+  return {app: "app", keys: "keys", text: "text", page: "page", brightness: "bright"}[f];
+}
+function fieldOf(mode) {   // the config field an action is stored in
+  const preset = PRESETS.find(p => p.id === mode);
+  if (preset) return Object.keys(preset.fields)[0];
+  return {app: "app", url: "command", command: "command", keys: "keys", text: "text",
+          page: "page", bright: "brightness"}[mode];
+}
+function showAction(k) {
+  // Keep showing the action the user is working in while it still fits the key:
+  // a half-typed command must not flip the dropdown to "Open application".
+  const found = detect(k), had = modes.get(mkey());
+  const isPreset = PRESETS.some(p => p.id === had);
+  const keep = had && (isPreset ? found === had
+    : had === "custom" || found === "none"
+      || (fieldOf(had) === fieldOf(found) && (had !== "url" || parseUrl(k.command) != null)));
+  const mode = keep ? had : found;
+  modes.set(mkey(), mode);
+  $("action").value = mode;
+  document.querySelectorAll("[data-for]").forEach(el =>
+    el.hidden = !el.dataset.for.split(" ").includes(mode));
+  $("url").value = parseUrl(k.command) ?? "";
+  const app = $("app"); app.textContent = "";
+  app.append(new Option(apps.length ? "Choose an application…" : "Loading applications…", ""));
+  for (const a of apps) app.append(new Option(a.name, a.id));
+  setSelect(app, k.app || "", apps.length ? " (not installed)" : "");
+  const preset = PRESETS.find(p => p.id === mode);
+  $("actnote").textContent = preset
+    ? (preset.fields.keys ? `Sends the ${preset.fields.keys} key.`
+       : preset.fields.command ? `Runs: ${preset.fields.command}` : "")
+    : mode === "app" ? (k.icon ? "This key uses the icon you chose. Remove it (×) to show the application's own icon."
+                               : "The key shows the application's icon unless you choose a different one.")
+    : mode === "custom" ? "Everything filled in runs on one press: application, command, shortcut, text, brightness, then the page switch."
+    : "";
+}
+$("action").onchange = e => {
+  const mode = e.target.value, k = {...getSlot(sel)};
+  const preset = PRESETS.find(p => p.id === mode);
+  const before = PRESETS.find(p => p.id === detect(k));
+  if (before && k.icon === "builtin:" + before.icon) delete k.icon;   // icon we added ourselves
+  if (mode !== "custom") {
+    // switching between views of the same thing (a preset's shortcut -> "Keyboard shortcut")
+    // keeps the value; everything else the old action stored goes
+    const stay = preset ? null : fieldOf(mode);
+    for (const f of ACTION_FIELDS) if (f !== stay) delete k[f];
+  }
+  if (preset) {
+    Object.assign(k, preset.fields);
+    if (!k.icon && !k.label) k.icon = "builtin:" + preset.icon;
+  }
+  setSlot(sel, k); touch(); refreshSoon(sel);
+  modes.set(mkey(), mode);
+  select(sel);
+};
+$("url").oninput = e => edit("command", urlCommand(e.target.value.trim()));
+$("app").onchange = () => showAction(getSlot(sel));
+async function appIcon(app) {
+  if (!app.thumb) return "";
+  try { return (await api("/api/appicon?id=" + encodeURIComponent(app.id), {method: "POST"})).path || ""; }
+  catch (err) { status(err.message, "err"); return ""; }
+}
+// ---- icon picker ----
+function pitem(src, name, onpick) {
+  const b = document.createElement("button"); b.className = "pitem"; b.title = name;
+  b.dataset.name = name.toLowerCase();
+  if (src) { const i = document.createElement("img"); i.src = src; i.alt = ""; b.append(i); }
+  const t = document.createElement("span"); t.textContent = name; b.append(t);
+  b.onclick = onpick; return b;
+}
+function fillPicker() {
+  const b = $("pbuiltin"); b.textContent = "";
+  for (const ic of icons) b.append(pitem(ic.png, ic.name, () => pickIcon("builtin:" + ic.name)));
+  fillFonts();
+  const a = $("papps"); a.textContent = "";
+  for (const app of apps) if (app.thumb)
+    a.append(pitem(app.thumb, app.name, async () => { const path = await appIcon(app); if (path) pickIcon(path); }));
+  filterPicker();
+}
+// glyphs of installed fonts; the browser draws them with the same system font
+let glyphChars = [], glyphList = [], glyphFont = "", glyphShown = 0;
+function fillFonts() {
+  const f = $("pfont");
+  if ([...f.options].filter(o => o.dataset.font).length === fonts.length && f.options.length) return;
+  f.textContent = "";
+  const hint = new Option(fonts.length ? "Choose a font…" : "No symbol fonts found", ""); hint.disabled = true;
+  f.append(hint);
+  for (const name of fonts) { const o = new Option(name, name); o.dataset.font = "1"; f.append(o); }
+  f.append(new Option("Other font…", "\u0000other"));
+  if (fonts.length) { f.value = fonts[0]; loadGlyphs(fonts[0]); } else f.value = "";
+}
+async function loadGlyphs(family) {
+  glyphFont = family; glyphChars = []; $("pglyphs").textContent = "";
+  let found = false;
+  try { const r = await api("/api/glyphs?family=" + encodeURIComponent(family)); glyphChars = r.chars; found = r.found; }
+  catch (e) { status(e.message, "err"); }
+  if (glyphFont !== family) return found;
+  showGlyphs();
+  return found;
+}
+function showGlyphs() {   // (re)start the grid; a search looks through the whole font
+  const q = $("pfilter").value.trim().toLowerCase();
+  glyphList = !q ? glyphChars : glyphChars.filter(ch =>
+    ch === q || ("u+" + ch.codePointAt(0).toString(16)).includes(q));
+  glyphShown = 0; $("pglyphs").textContent = "";
+  if (!glyphList.length) { const n = document.createElement("span"); n.className = "note";
+    n.style.gridColumn = "1 / -1";
+    n.textContent = glyphChars.length ? "No match in this font." : "No symbols found in this font.";
+    $("pglyphs").append(n); }
+  moreGlyphs();
+}
+function moreGlyphs() {
+  const host = $("pglyphs");
+  host.querySelector(".more")?.remove();
+  for (const ch of glyphList.slice(glyphShown, glyphShown + 600)) {
+    const b = document.createElement("button"); b.className = "gitem"; b.textContent = ch;
+    b.style.fontFamily = `"${glyphFont.replace(/["\\]/g, "")}"`;
+    b.title = "U+" + ch.codePointAt(0).toString(16).toUpperCase();
+    b.onclick = () => pickIcon(`glyph:${ch}@${glyphFont}`);
+    host.append(b);
+  }
+  glyphShown = Math.min(glyphList.length, glyphShown + 600);
+  if (glyphShown < glyphList.length) {
+    const m = document.createElement("button"); m.className = "small more"; m.style.gridColumn = "1 / -1";
+    m.textContent = `Show more (${glyphList.length - glyphShown} left)`; m.onclick = moreGlyphs; host.append(m);
+  }
+}
+$("pfont").onchange = async e => {
+  const f = e.target; let family = f.value;
+  if (family === "\u0000other") {
+    family = (prompt("Font family name, as shown in your font list:") || "").trim();
+    f.value = [...f.options].some(o => o.value === glyphFont) ? glyphFont : "";
+    if (!family) return;
+    const previous = glyphFont;
+    if (!(await loadGlyphs(family))) {
+      alert(`No installed font is called "${family}".`);
+      if (previous) loadGlyphs(previous);
+      return;
+    }
+    if (![...f.options].some(o => o.value === family)) {
+      const o = new Option(family, family); f.insertBefore(o, f.options[1] || null);
+    }
+    f.value = family;
+    return;
+  }
+  loadGlyphs(family);
+};
+$("puse").onclick = () => { const ch = $("pchar").value.trim(); if (ch) { pickIcon("glyph:" + ch); $("pchar").value = ""; } };
+$("pchar").onkeydown = e => { if (e.key === "Enter") $("puse").click(); };
+function filterPicker() {
+  const q = $("pfilter").value.trim().toLowerCase();
+  document.querySelectorAll(".pitem").forEach(el => el.hidden = !!q && !el.dataset.name.includes(q));
+  showGlyphs();
+}
+function pickIcon(value) { edit("icon", value); $("icon").value = value; $("picker").close(); showAction(getSlot(sel)); }
+$("pick").onclick = () => { stopRec(); fillPicker(); $("picker").showModal(); $("pfilter").focus(); };
+$("pclose").onclick = () => $("picker").close();
+$("pfilter").oninput = filterPicker;
+$("iconclear").onclick = () => { edit("icon", ""); $("icon").value = ""; showAction(getSlot(sel)); };
+async function loadExtras() {
+  try { const r = await api("/api/icons"); icons = r.builtin; fonts = r.fonts || []; }
+  catch (e) { status(e.message, "err"); }
+  try { apps = (await api("/api/apps")).apps; } catch (e) { status(e.message, "err"); }
+  if (cfg) showAction(getSlot(sel));
+  if ($("picker").open) fillPicker();
+}
+function edit(field, value, slot = sel, p = page) {
+  if (!cfg.pages.has(p)) return;
+  const k = {...getSlot(slot, p)};
+  if (field === "command" && Array.isArray(k.command)) {   // keep a list a list
+    const lines = String(value).split("\n").map(s => s.trim()).filter(Boolean);
+    value = lines.length > 1 ? lines : (lines[0] || "");
+  }
+  if (field === "font_size" || field === "interval") value = value === "" ? "" : Number(value);
+  if (value === "" || value == null || (typeof value === "number" && isNaN(value))) delete k[field];
+  else k[field] = value;
+  setSlot(slot, k, p); touch();
+  if (p === page) refreshSoon(slot);
+}
+document.querySelectorAll("[data-f]").forEach(el =>
+  el.addEventListener("input", () => edit(el.dataset.f, el.value)));
+$("bg").oninput = e => edit("bg", e.target.value);
+$("fg").oninput = e => edit("fg", e.target.value);
+$("bgreset").onclick = () => { edit("bg", ""); select(sel); };
+$("fgreset").onclick = () => { edit("fg", ""); select(sel); };
+$("clearkey").onclick = () => { modes.delete(mkey()); setSlot(sel, null); touch(); refreshTile(sel); select(sel); };
+$("upload").onclick = () => $("file").click();
+$("file").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  const slot = sel, p = page;   // the key may change while the upload runs
+  try {
+    const r = await api("/api/icon?name=" + encodeURIComponent(f.name), {method: "POST", body: f});
+    edit("icon", r.path, slot, p);
+    if (slot === sel && p === page) $("icon").value = r.path;
+  } catch (err) { status("Upload failed: " + err.message, "err"); }
+};
+
+// ---- key combo recorder (xdotool / X keysym names) ----
+const NAMED = {Space: "space", Enter: "Return", NumpadEnter: "KP_Enter", Escape: "Escape", Tab: "Tab",
+  Backspace: "BackSpace", Delete: "Delete", Insert: "Insert", Home: "Home", End: "End",
+  PageUp: "Prior", PageDown: "Next", ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left",
+  ArrowRight: "Right", PrintScreen: "Print", Pause: "Pause", ContextMenu: "Menu",
+  CapsLock: "Caps_Lock", NumLock: "Num_Lock", ScrollLock: "Scroll_Lock",
+  Comma: "comma", Period: "period", Slash: "slash", Semicolon: "semicolon", Quote: "apostrophe",
+  BracketLeft: "bracketleft", BracketRight: "bracketright", Backslash: "backslash",
+  Minus: "minus", Equal: "equal", Backquote: "grave", IntlBackslash: "less",
+  NumpadAdd: "KP_Add", NumpadSubtract: "KP_Subtract", NumpadMultiply: "KP_Multiply",
+  NumpadDivide: "KP_Divide", NumpadDecimal: "KP_Decimal",
+  AudioVolumeUp: "XF86AudioRaiseVolume", AudioVolumeDown: "XF86AudioLowerVolume",
+  AudioVolumeMute: "XF86AudioMute", MediaPlayPause: "XF86AudioPlay", MediaStop: "XF86AudioStop",
+  MediaTrackNext: "XF86AudioNext", MediaTrackPrevious: "XF86AudioPrev"};
+function keysym(e) {
+  // physical key (e.code), so Shift+1 records as shift+1 rather than shift+!
+  const c = e.code || "";
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(c))) return m[1].toLowerCase();
+  if ((m = /^Digit(\d)$/.exec(c))) return m[1];
+  if ((m = /^Numpad(\d)$/.exec(c))) return "KP_" + m[1];
+  if (/^F\d{1,2}$/.test(c)) return c;
+  return NAMED[c] || NAMED[e.key] || null;
+}
+function stopRec() {
+  if (!recording) return;
+  recording = null; $("record").classList.remove("rec"); $("record").textContent = "Record";
+}
+$("record").onclick = () => {
+  if (recording) return stopRec();
+  recording = {page, slot: sel};
+  $("record").classList.add("rec"); $("record").textContent = "Press keys… (Esc cancels)";
+};
+window.addEventListener("blur", stopRec);
+window.addEventListener("mousedown", e => { if (recording && e.target !== $("record")) stopRec(); }, true);
+window.addEventListener("keydown", e => {
+  if (!recording) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+    return;
+  }
+  e.preventDefault(); e.stopPropagation();
+  if (["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(e.key)) return;
+  const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.metaKey && "super"].filter(Boolean);
+  if (e.key === "Escape" && !mods.length) { stopRec(); status("Recording cancelled"); return; }
+  const key = keysym(e);
+  if (!key) { status(`Cannot record that key (${e.key}); type its X key name instead`, "err"); stopRec(); return; }
+  const combo = [...mods, key].join("+"), r = recording;
+  stopRec();
+  edit("keys", combo, r.slot, r.page);
+  if (r.slot === sel && r.page === page) $("keys_").value = combo;
+}, true);
+
+// ---- global settings ----
+function renderGlobal() {
+  const b = cfg.settings.brightness ?? 60;
+  $("bright").value = b; $("brightv").textContent = b + "%";
+  $("gbg").value = hex(cfg.settings.bg, "#000000"); $("gfg").value = hex(cfg.settings.fg, "#ffffff");
+  $("dock").classList.toggle("left-strip", cfg.settings.strip_side === "left");
+}
+$("bright").oninput = e => { cfg.settings.brightness = +e.target.value;
+  $("brightv").textContent = e.target.value + "%"; touch(); };
+$("defpage").onchange = e => { cfg.settings.default_page = e.target.value; touch(); };
+$("gbg").oninput = e => { cfg.settings.bg = e.target.value; touch(); refreshAll(); select(sel); };
+$("gfg").oninput = e => { cfg.settings.fg = e.target.value; touch(); refreshAll(); select(sel); };
+$("flip").onclick = () => { cfg.settings.strip_side = cfg.settings.strip_side === "left" ? "right" : "left";
+  touch(); renderGlobal(); };
+
+// ---- load / save ----
+function showAll() {
+  if (!cfg.pages.has(page)) page = cfg.pages.has(cfg.settings.default_page)
+    ? cfg.settings.default_page : pageNames()[0];
+  renderTabs(); renderGlobal(); refreshAll(); select(Math.min(sel, KEYS + STRIP - 1));
+}
+function canon(v) {   // JSON with sorted keys and no empty objects, for comparing configs
+  return JSON.stringify(v, (k, x) => x && typeof x === "object" && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().filter(n => !(x[n] && typeof x[n] === "object"
+        && !Array.isArray(x[n]) && !Object.keys(x[n]).length)).map(n => [n, x[n]])) : x);
+}
+async function load() {
+  try {
+    const r = await api("/api/config");
+    modes.clear(); adopt(r.config); $("path").textContent = r.path;
+    showAll(); clean(); status("");
+  } catch (e) { status(e.message, "err"); }
+}
+async function save() {
+  if (!dirty) return;
+  const at = changes, typing = document.activeElement;
+  try {
+    const r = await api("/api/config", {method: "POST",
+      body: JSON.stringify({settings: cfg.settings, pages: [...cfg.pages]})});
+    if (changes !== at) { status("Saved; newer changes not saved yet"); return; }
+    // show exactly what was written (the server trims and drops invalid values)
+    const before = canon([cfg.settings, [...cfg.pages]]);
+    adopt(r.config);
+    const same = before === canon([cfg.settings, [...cfg.pages]]);
+    clean();
+    if (!same) { showAll(); if (typing && typing.focus) typing.focus(); }
+    status(same ? "Saved" : "Saved (some values were adjusted)", "ok");
+  } catch (e) { status("Save failed: " + e.message, "err"); }
+}
+$("save").onclick = save;
+$("revert").onclick = () => { if (!dirty || confirm("Discard unsaved changes?")) load(); };
+window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+
+// lets a server started from the app menu quit when this page goes away
+setInterval(() => api("/api/ping", {method: "POST"}).catch(() => status("Editor is not running any more — start it again", "err")), 20000);
+window.addEventListener("pagehide", () => fetch("/api/bye", {method: "POST", keepalive: true, headers: {"X-Token": TOKEN}}));
+
+buildDock(); buildActions(); load().then(loadExtras);
+</script>
+</body>
+</html>
