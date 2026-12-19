@@ -11,7 +11,7 @@ import urllib.request
 
 from PIL import Image
 
-from streamdock import apps, config, daemon, device, gui, icons
+from streamdock import apps, config, daemon, device, gui, icons, stats
 from streamdock.render import render_tile
 
 
@@ -338,6 +338,76 @@ class DaemonLogic(unittest.TestCase):
         self.assertEqual(d.live_text[("a", 0)], "hi")
 
 
+    def test_stat_live_skips_the_shell(self):
+        d, _ = self.make('[pages.a.keys.0]\nlive="stat:uptime"\nlabel="Since"\n'
+                         '[pages.a.keys.1]\nlive="stat:nope"\n')
+        d._env = lambda: self.fail("a stat must not start a shell")
+        for slot in (0, 1):
+            c = d.slot_cfg("a", slot)
+            d._run_live(("a", slot), c["live"], c.get("label", ""))
+            d.step()
+        self.assertRegex(d.live_text[("a", 0)], r"^Since\n\d+")
+        self.assertEqual(d.live_text[("a", 1)], "?")
+        self.assertEqual(d.live_busy, set())
+
+
+class Stats(unittest.TestCase):
+    def test_every_stat_reads(self):
+        for name, (title, _, every) in stats.STATS.items():
+            out = stats.read("stat:" + name)
+            self.assertTrue(out.startswith(title + "\n"), out)
+            self.assertLessEqual(len(out.split("\n")), 2)
+            self.assertGreaterEqual(every, 1)
+        self.assertEqual(set(stats.STATS), set(stats._READERS))
+        for name in ("cpu", "ram", "swap", "disk"):
+            self.assertRegex(stats.read("stat:" + name), r"^\w+\n(\d|[1-9]\d|100)%$")
+        self.assertRegex(stats.read(" STAT:Disk-Free : / "), r"^Free\n\d+(\.\d)?[BKMGTP]$")
+        self.assertRegex(stats.read("stat:net-down:lo"), r"^Down\n\d+(\.\d)?[BKMGTP]/s$")
+
+    def test_titles_and_failures(self):
+        self.assertTrue(stats.read("stat:ram", "Mem").startswith("Mem\n"))
+        self.assertTrue(stats.read("stat:disk:" + tempfile.gettempdir()).startswith(
+            os.path.basename(tempfile.gettempdir()) + "\n"))
+        self.assertEqual(stats.read("stat:"), "?")
+        self.assertEqual(stats.read("stat:bogus:arg"), "?")
+        self.assertEqual(stats.read("stat:disk:/no/such/dir"), "dir\n?")
+        self.assertEqual(stats.read("stat:net-up:nosuchif0"), "Up\n?")
+        self.assertEqual(stats.read("stat:temp:nosuchsensor"), "Temp\n?")
+        self.assertTrue(stats.is_stat(" Stat:cpu"))
+        for spec in ("date", "stat cpu", "", None, 5):
+            self.assertFalse(stats.is_stat(spec))
+
+    def test_sizes(self):
+        self.assertEqual([stats._size(n) for n in (0, 999, 1500, 5 * 2**20, 999.7 * 2**20,
+                                                   64 * 2**30, 1.5 * 2**40, -3)],
+                         ["0B", "999B", "1K", "5.0M", "1.0G", "64G", "1.5T", "0B"])
+
+    def test_cpu_uses_the_previous_sample(self):
+        readings = iter([(1000, 500), (1400, 600)])
+        orig, stats._cpu_times = stats._cpu_times, lambda: next(readings)
+        self.addCleanup(setattr, stats, "_cpu_times", orig)
+        self.addCleanup(stats._samples.clear)
+        stats._samples["cpu"] = (stats.time.monotonic() - 2, (600, 400), None)
+        self.assertEqual(stats.read("stat:cpu"), "CPU\n75%")    # 400 ticks, 100 idle
+        self.assertEqual(stats.read("stat:cpu"), "CPU\n75%")    # same moment: same answer
+        stats._samples["cpu"] = (stats.time.monotonic() - 1, (1400, 600), None)
+        readings = iter([(1400, 600)])
+        self.assertEqual(stats.read("stat:cpu"), "CPU\n0%")     # no ticks at all
+        stats._samples["cpu"] = (stats.time.monotonic() - 60, (0, 0), None)
+        readings = iter([(2000, 1000), (2100, 1090)])
+        self.assertEqual(stats.read("stat:cpu", max_age=5), "CPU\n10%")  # too old: fresh window
+
+    def test_sensor_order_and_stuck_disk(self):
+        names = ["hwmon10/temp1_input", "hwmon2/temp10_input", "hwmon2/temp1_input"]
+        self.assertEqual(sorted(names, key=stats._num_key),
+                         ["hwmon2/temp1_input", "hwmon2/temp10_input", "hwmon10/temp1_input"])
+        stats._stuck.add("/")
+        self.addCleanup(stats._stuck.discard, "/")
+        self.assertEqual(stats.read("stat:disk"), "Disk\n?")
+        stats._stuck.discard("/")
+        self.assertRegex(stats.read("stat:disk"), r"^Disk\n\d+%$")
+
+
 class Gui(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -371,6 +441,18 @@ class Gui(unittest.TestCase):
         self.assertEqual(self.call(f"/api/config?t={self.srv.token}", data=b"{}",
                                    token=False)[0], 403)
         self.assertFalse(os.path.exists(self.cfg))
+
+    def test_stat_preview_and_list(self):
+        listed = json.loads(self.call("/api/icons")[1])["stats"]
+        self.assertIn({"id": "stat:cpu", "name": "CPU usage", "interval": 2}, listed)
+        shots = []
+        for slot in ({"live": "stat:uptime"}, {"live": "stat:uptime", "label": "x"},
+                     {"live": "date"}):
+            code, png = self.call("/api/preview", json.dumps({"key": slot}).encode())
+            self.assertEqual(code, 200)
+            Image.open(io.BytesIO(png)).verify()
+            shots.append(png)
+        self.assertEqual(len(set(shots)), 3)
 
     def test_one_time_open_link(self):
         self.srv.nonce = "abc123"

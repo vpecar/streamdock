@@ -146,9 +146,12 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
       <div style="flex:1"><label for="font_size">Text size</label>
         <input type="number" id="font_size" data-f="font_size" min="8" max="80" placeholder="auto"></div>
     </div>
-    <div class="f"><label for="live">Live text (shell command, output replaces the label)</label>
-      <div class="row"><input type="text" class="mono" id="live" data-f="live" placeholder="date +%H:%M">
-        <input type="number" id="interval" data-f="interval" min="1" placeholder="10" style="width:76px" title="Refresh every N seconds" aria-label="Refresh interval in seconds"></div></div>
+    <div class="f"><label for="livepreset">Live text (replaces the label)</label>
+      <div class="row"><select id="livepreset"></select>
+        <input type="number" id="interval" data-f="interval" min="1" placeholder="10" style="width:76px" title="Refresh every N seconds" aria-label="Refresh interval in seconds"></div>
+      <input type="text" class="mono" id="live" data-f="live" style="margin-top:6px" hidden
+        placeholder="date +%H:%M  or  stat:disk:/home" aria-label="Live text command">
+      <div class="note" id="livenote"></div></div>
 
     <div id="actions">
       <h3>When pressed</h3>
@@ -193,7 +196,7 @@ const KEYS = 15, STRIP = 3;
 const $ = id => document.getElementById(id);
 // cfg.pages is a Map: page names are user text and their order matters
 let cfg = null, page = "", sel = 0, dirty = false, changes = 0, urls = {};
-let apps = [], icons = [], fonts = [];   // installed applications and built-in icons, loaded once
+let apps = [], icons = [], fonts = [], liveStats = [];   // installed applications and built-in icons, loaded once
 const modes = new Map();     // action chosen in the dropdown for a key that is still empty
 let recording = null;   // {page, slot} while the combo recorder is armed
 
@@ -266,6 +269,7 @@ function buildDock() {
         const a = getSlot(from), c = getSlot(s);
         setSlot(from, c); setSlot(s, a);
         modes.delete(page + "\n" + from); modes.delete(page + "\n" + s);
+        liveCustom.delete(page + "\n" + from); liveCustom.delete(page + "\n" + s);
         touch(); refreshTile(from); refreshTile(s); select(s);
       };
       host.append(b);
@@ -304,7 +308,7 @@ function addPage() {
 function renamePage() {
   const n = askName(`Rename page "${page}" to:`, page); if (!n) return;
   cfg.pages = new Map([...cfg.pages].map(([k, v]) => [k === page ? n : k, v]));
-  modes.clear();
+  modes.clear(); liveCustom.clear();
   eachKey(k => { if (k.page === page) k.page = n; });
   if (cfg.settings.default_page === page) cfg.settings.default_page = n;
   touch(); showPage(n);
@@ -312,7 +316,7 @@ function renamePage() {
 function deletePage() {
   if (cfg.pages.size < 2) { alert("This is the only page."); return; }
   if (!confirm(`Delete page "${page}" and all its keys?`)) return;
-  cfg.pages.delete(page); modes.clear();
+  cfg.pages.delete(page); modes.clear(); liveCustom.clear();
   eachKey(k => { if (k.page === page) delete k.page; });
   const first = pageNames()[0];
   if (cfg.settings.default_page === page) cfg.settings.default_page = first;
@@ -345,6 +349,7 @@ function select(slot) {
     if (el.id === "page") setSelect(el, v, " (missing page)");
     else if (el.id !== "app") el.value = v;   // the application list is filled by showAction
   });
+  showLive(k);
   $("cmdnote").textContent = Array.isArray(k.command)
     ? "This key has a list of commands: each line is started separately, at the same time."
     : "Runs as one shell script; several lines are fine.";
@@ -575,12 +580,53 @@ $("pclose").onclick = () => $("picker").close();
 $("pfilter").oninput = filterPicker;
 $("iconclear").onclick = () => { edit("icon", ""); $("icon").value = ""; showAction(getSlot(sel)); };
 async function loadExtras() {
-  try { const r = await api("/api/icons"); icons = r.builtin; fonts = r.fonts || []; }
+  try { const r = await api("/api/icons"); icons = r.builtin; fonts = r.fonts || []; liveStats = r.stats || []; }
   catch (e) { status(e.message, "err"); }
+  fillLivePresets();
   try { apps = (await api("/api/apps")).apps; } catch (e) { status(e.message, "err"); }
   if (cfg) showAction(getSlot(sel));
   if ($("picker").open) fillPicker();
 }
+const LIVE_CLOCK = [
+  {id: "date +%H:%M", name: "Time (14:05)", interval: 10},
+  {id: "date +%H:%M:%S", name: "Time with seconds", interval: 1},
+  {id: "date '+%a%n%d %b'", name: "Date (Sat / 19 Dec)", interval: 60},
+];
+const liveCustom = new Set();   // keys where "Custom command" was picked (it may still be empty)
+const livePresets = () => [...LIVE_CLOCK, ...liveStats];
+function fillLivePresets() {
+  const el = $("livepreset"); el.textContent = "";
+  el.append(new Option("Off", ""));
+  for (const [title, list] of [["Clock", LIVE_CLOCK], ["System", liveStats]]) {
+    if (!list.length) continue;
+    const g = document.createElement("optgroup"); g.label = title;
+    for (const s of list) g.append(new Option(s.name, s.id));
+    el.append(g);
+  }
+  el.append(new Option("Custom command…", "custom"));
+  if (cfg) showLive(getSlot(sel));
+}
+function showLive(k) {
+  const live = k.live || "";
+  const mode = liveCustom.has(mkey()) ? "custom"
+    : livePresets().some(s => s.id === live) ? live : live ? "custom" : "";
+  $("livepreset").value = mode;
+  $("live").hidden = mode !== "custom";
+  $("interval").hidden = mode === "";
+  $("livenote").textContent = mode === "custom"
+    ? "A shell command whose output is shown, or a built-in value with an option: stat:disk:/home, stat:temp:nvme, stat:net-down:eth0."
+    : live.startsWith("stat:") ? "Shown under a short title; type a label above to use your own title." : "";
+}
+$("livepreset").onchange = e => {
+  if (!cfg) return;
+  const mode = e.target.value, s = livePresets().find(x => x.id === mode);
+  if (mode === "custom") liveCustom.add(mkey()); else liveCustom.delete(mkey());
+  if (s) { edit("live", s.id); edit("interval", s.interval); }
+  else if (!mode) { edit("live", ""); edit("interval", ""); }
+  select(sel);                       // custom keeps the current value, ready to be changed
+  if (mode === "custom") $("live").focus();
+};
+fillLivePresets();
 function edit(field, value, slot = sel, p = page) {
   if (!cfg.pages.has(p)) return;
   const k = {...getSlot(slot, p)};
@@ -600,7 +646,7 @@ $("bg").oninput = e => edit("bg", e.target.value);
 $("fg").oninput = e => edit("fg", e.target.value);
 $("bgreset").onclick = () => { edit("bg", ""); select(sel); };
 $("fgreset").onclick = () => { edit("fg", ""); select(sel); };
-$("clearkey").onclick = () => { modes.delete(mkey()); setSlot(sel, null); touch(); refreshTile(sel); select(sel); };
+$("clearkey").onclick = () => { modes.delete(mkey()); liveCustom.delete(mkey()); setSlot(sel, null); touch(); refreshTile(sel); select(sel); };
 $("upload").onclick = () => $("file").click();
 $("file").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -693,7 +739,7 @@ function canon(v) {   // JSON with sorted keys and no empty objects, for compari
 async function load() {
   try {
     const r = await api("/api/config");
-    modes.clear(); adopt(r.config); $("path").textContent = r.path;
+    modes.clear(); liveCustom.clear(); adopt(r.config); $("path").textContent = r.path;
     showAll(); clean(); status("");
   } catch (e) { status(e.message, "err"); }
 }

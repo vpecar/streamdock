@@ -14,6 +14,14 @@
 #   font = "DejaVu Sans"      font family (fontconfig name) or path to a .ttf file
 #   font_size = 20            text size in pixels; leave out to fit automatically
 #   live = "shell command"    label is the command's output, refreshed every `interval` seconds
+#   live = "stat:cpu"         or a built-in value, no command needed:
+#                               stat:cpu  stat:ram  stat:ram-used  stat:ram-free  stat:swap
+#                               stat:disk  stat:disk-used  stat:disk-free   (add a folder for
+#                               another disk: "stat:disk:/home")
+#                               stat:temp  (CPU; "stat:temp:nvme" picks a sensor by name)
+#                               stat:load  stat:net-down  stat:net-up  stat:uptime  stat:battery
+#                             These show a title over the value ("CPU" / "23%"); set `label`
+#                             to use your own title.
 #   app = "firefox.desktop"   open an installed application; the key shows its icon
 #                             unless you set `icon` yourself
 #   command = "shell command" run on press (or a list of commands)
@@ -91,8 +99,12 @@ live = "date +%H:%M"
 interval = 10
 
 [pages.main.strip.1]
-live = "date '+%a\n%d %b'"
+live = "date '+%a%n%d %b'"
 interval = 60
+
+[pages.main.strip.2]
+live = "stat:cpu"
+interval = 2
 
 # ---- second page ----
 [pages.tools.keys.0]
@@ -104,7 +116,19 @@ label = "Shot"
 keys = "Print"
 
 [pages.tools.keys.2]
-live = "awk '{printf \"load\\n%s\", $1}' /proc/loadavg"
+live = "stat:cpu"
+interval = 2
+
+[pages.tools.keys.3]
+live = "stat:ram"
+interval = 5
+
+[pages.tools.keys.4]
+live = "stat:disk"
+interval = 60
+
+[pages.tools.keys.5]
+live = "stat:temp"
 interval = 5
 
 [pages.tools.keys.14]

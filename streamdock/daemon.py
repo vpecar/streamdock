@@ -14,7 +14,7 @@ import time
 from .config import DEFAULT_CONFIG, clip_label, ensure_config, load_config
 from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_SIZE, StreamDock,
                      StreamDockError, encode_image, find_devices)
-from . import apps, icons, render
+from . import apps, icons, render, stats
 from .render import render_tile
 
 _SESSION_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
@@ -251,14 +251,19 @@ class Daemon:
             key = (self.page, slot)
             if "live" not in c or key in self.live_busy or self.live_due.get(key, 0) > now:
                 continue
-            self.live_due[key] = now + max(1.0, float(c.get("interval", 10)))
+            every = max(1.0, float(c.get("interval", 10)))
+            self.live_due[key] = now + every
             self.live_busy.add(key)
-            threading.Thread(target=self._run_live, args=(key, c["live"]),
+            threading.Thread(target=self._run_live,
+                             args=(key, c["live"], c.get("label", ""), every),
                              daemon=True).start()
 
-    def _run_live(self, key, cmd: str) -> None:
+    def _run_live(self, key, cmd: str, title: str = "", every: float = 10.0) -> None:
         out = "?"
         try:
+            if stats.is_stat(cmd):      # built-in value, no shell involved
+                out = clip_label(stats.read(cmd, title, max_age=every * 1.5 + 2))
+                return
             out = subprocess.run(cmd, shell=True, capture_output=True, text=True,
                                  errors="replace", timeout=10, env=self._env(),
                                  stdin=subprocess.DEVNULL).stdout[:4096]

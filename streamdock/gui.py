@@ -15,8 +15,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, apps, icons
-from .config import clean_slot, load_config, save_config
+from . import __version__, apps, icons, stats
+from .config import clean_slot, clip_label, load_config, save_config
 from .device import KEY_SIZE, STRIP_SIZE
 from .render import load_icon, render_tile
 
@@ -133,7 +133,10 @@ class Handler(BaseHTTPRequestHandler):
                     .replace("__VERSION__", __version__))
             return self._send(200, html.encode(), "text/html; charset=utf-8")
         if url.path == "/api/icons":
-            return self._json({"builtin": builtin_icons(), "fonts": icons.symbol_fonts()})
+            return self._json({
+                "builtin": builtin_icons(), "fonts": icons.symbol_fonts(),
+                "stats": [{"id": stats.PREFIX + n, "name": desc, "interval": every}
+                          for n, (_, desc, every) in stats.STATS.items()]})
         if url.path == "/api/glyphs":
             family = parse_qs(url.query).get("family", [""])[0][:100]
             chars = icons.font_chars(family) if family else []
@@ -172,7 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                 if slot.get("app") and not slot.get("icon"):
                     app_list(self.server)
                 icon, label = apps.decorate(slot, lambda i: (self.server.apps or {}).get(i))
-                if "live" in slot and not label:
+                if stats.is_stat(slot.get("live")):   # show the real value
+                    label = clip_label(stats.read(slot["live"], slot.get("label", "")))
+                elif "live" in slot and not label:
                     label = "live"
                 img = render_tile(
                     STRIP_SIZE if req.get("strip") else KEY_SIZE, label=label,

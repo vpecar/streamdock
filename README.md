@@ -36,7 +36,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.1.0_all.deb
+sudo apt install ./streamdock_0.2.0_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you
@@ -85,6 +85,28 @@ journalctl --user -u streamdock -f
 Keys are numbered 0–14, left to right and top to bottom; the display slots are 15–17 on
 the command line and `strip.0`–`strip.2` in the config. The config options are described
 at the top of [`config.example.toml`](config.example.toml).
+
+### Live values
+
+A key or display slot with `live` set shows text that refreshes every `interval` seconds.
+`live` is either a shell command whose output becomes the label (`date +%H:%M`, or any
+script of yours), or one of the built-in values, which need no command:
+
+| `live =` | Shows |
+|---|---|
+| `stat:cpu` | CPU usage, % |
+| `stat:ram`, `stat:ram-used`, `stat:ram-free` | memory in use (% or size), memory available |
+| `stat:swap` | swap in use, % |
+| `stat:disk`, `stat:disk-used`, `stat:disk-free` | space on `/`; add a folder for another disk: `stat:disk:/home` |
+| `stat:temp` | CPU temperature; `stat:temp:nvme` picks a sensor by name |
+| `stat:load` | 1-minute load average |
+| `stat:net-down`, `stat:net-up` | network speed, all network cards; `stat:net-down:eth0` for one |
+| `stat:uptime` | time since boot |
+| `stat:battery` | battery charge, % |
+
+Built-in values show a short title over the number (`CPU` / `23%`); set `label` on the same
+key to use your own title. In the editor they are in the **Live text** list, next to the clock presets and
+**Custom command…**.
 
 The editor rewrites the config file, so comments in a hand-written file are lost on the
 first save; the original is kept once as `config.toml.bak`. The editor listens on
