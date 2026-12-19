@@ -25,6 +25,20 @@ Tested on one unit with firmware `V2.293S.00.003` on X11 (Linux Mint / Cinnamon)
 Other Mirabox / Ajazz models use a similar protocol but different key maps and image
 sizes, and are not supported yet.
 
+## Screenshots
+
+The key editor, with previews drawn exactly as the dock shows them:
+
+![Editor: a page of keys with application, media and live-value keys](docs/screenshots/editor-keys.png)
+
+A page of built-in live values (CPU, memory, temperature, disk, network, ...):
+
+![Editor: a page of system stats](docs/screenshots/editor-stats.png)
+
+The icon picker:
+
+![Editor: choosing an icon from the built-in set](docs/screenshots/editor-icons.png)
+
 ## Install
 
 ### Debian 12+, Ubuntu 23.04+, Linux Mint 22+ (.deb)
