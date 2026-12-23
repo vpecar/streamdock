@@ -27,9 +27,15 @@ sizes, and are not supported yet.
 
 ## Screenshots
 
-The key editor, with previews drawn exactly as the dock shows them:
+The key editor, with previews drawn exactly as the dock shows them. Here the play key is
+open on its double-tap action; `2×` and `⇧` mark keys with double-tap and shift actions, and key 12 is the
+shift key:
 
-![Editor: a page of keys with application, media and live-value keys](docs/screenshots/editor-keys.png)
+![Editor: a page of keys, the play key showing its double-tap action](docs/screenshots/editor-keys.png)
+
+Several keys selected and copied, ready to paste onto another page:
+
+![Editor: three media keys selected and copied](docs/screenshots/editor-copy.png)
 
 A page of built-in live values (CPU, memory, temperature, disk, network, ...):
 
@@ -146,7 +152,7 @@ keys = "XF86AudioNext"
 [pages.main.keys.6.shifted]         # shift, then this key: previous track
 keys = "XF86AudioPrev"
 
-[pages.main.keys.11]
+[pages.main.keys.12]
 label = "Shift"
 shift = true
 ```
