@@ -29,7 +29,8 @@ button { background: var(--panel2); border: 1px solid var(--line); border-radius
   padding: 6px 12px; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
-button.primary:disabled { opacity: .45; cursor: default; }
+button:disabled { opacity: .45; cursor: default; }
+button:disabled:hover { border-color: var(--line); }
 button.danger:hover { border-color: var(--danger); color: var(--danger); }
 button.small { padding: 3px 8px; font-size: 12px; }
 .row > button { flex: none; white-space: nowrap; }
@@ -51,6 +52,9 @@ main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; flex-wr
 .strip .slot { width: 86px; height: 86px; margin: 3px; border-radius: 6px; }
 .slot img { width: 100%; height: 100%; display: block; pointer-events: none; }
 .slot.sel { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(110,168,255,.3); }
+.slot.picked { border-color: var(--accent); }
+.clip { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.clip .note { margin: 0; }
 .slot.over { border-color: var(--ok); }
 .slot .num { position: absolute; left: 4px; top: 2px; font-size: 10px; color: rgba(255,255,255,.55);
   text-shadow: 0 0 3px #000; }
@@ -88,6 +92,11 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
 .gitem { font-size: 26px; line-height: 1.15; padding: 6px 2px; background: var(--panel2); border-radius: 8px; }
 .pitem span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rec { border-color: var(--danger) !important; color: var(--danger); }
+.slot .badge { position: absolute; right: 4px; top: 2px; font-size: 10px; color: rgba(255,255,255,.75);
+  text-shadow: 0 0 3px #000; }
+.gtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.gtabs button { border-radius: 14px; padding: 3px 12px; font-size: 13px; }
+.gtabs button.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -110,7 +119,15 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
       <div class="keys" id="keys"></div>
       <div class="strip" id="strip"></div>
     </div>
-    <p class="hint">Click a key to edit it. Drag one key onto another to swap them.
+    <div class="clip">
+      <button class="small" id="copy" title="Copy the selected keys (Ctrl+C)">Copy</button>
+      <button class="small" id="cut" title="Cut the selected keys (Ctrl+X)">Cut</button>
+      <button class="small" id="paste" title="Paste onto the selected key, on any page (Ctrl+V)" disabled>Paste</button>
+      <button class="small" id="undo" title="Undo the last paste, cut or delete (Ctrl+Z)" disabled>Undo</button>
+      <span class="note" id="clipnote"></span></div>
+    <p class="hint">Click a key to edit it. Ctrl+click or Shift+click selects several; copy and paste
+      them onto this or another page (they keep their arrangement, starting at the selected key).
+      Drag one key onto another to swap them.
       The three small slots are display-only. Saving updates the dock within a second.</p>
     <div class="global">
       <div><label for="bright">Brightness <span id="brightv"></span></label>
@@ -119,6 +136,9 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
       <div><label>Default colours</label>
         <div class="row"><input type="color" id="gbg" title="Default background">
           <input type="color" id="gfg" title="Default text colour"></div></div>
+      <div><label for="dtap">Double-tap window</label>
+        <div class="row"><input type="number" id="dtap" min="100" max="1000" step="50" placeholder="300" style="width:84px"
+          title="How long a key with a double-tap action waits for the second tap"><span class="note">ms</span></div></div>
       <div><button class="small" id="flip" title="Match where the small slots are on your dock">Move strip to other side</button></div>
     </div>
   </section>
@@ -155,6 +175,10 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
 
     <div id="actions">
       <h3>When pressed</h3>
+      <div class="gtabs" id="gtabs" role="group" aria-label="Which press to edit">
+        <button data-g="" title="A single press">Tap</button>
+        <button data-g="double" title="Two quick presses of this key">Double tap</button>
+        <button data-g="shifted" title="Press the shift key, then this key">Shift + tap</button></div>
       <div class="f"><label for="action">Action</label><select id="action"></select></div>
       <div class="f" data-for="app custom"><label for="app">Application</label><select id="app" data-f="app"></select></div>
       <div class="f" data-for="command custom"><label for="command">Command</label>
@@ -198,7 +222,9 @@ const $ = id => document.getElementById(id);
 let cfg = null, page = "", sel = 0, dirty = false, changes = 0, urls = {};
 let apps = [], icons = [], fonts = [], liveStats = [];   // installed applications and built-in icons, loaded once
 const modes = new Map();     // action chosen in the dropdown for a key that is still empty
-let recording = null;   // {page, slot} while the combo recorder is armed
+let recording = null;   // {page, slot, gesture} while the combo recorder is armed
+let gesture = "";        // which press of the key the action fields edit: "", "double", "shifted"
+const GESTURES = ["double", "shifted"];
 
 history.replaceState(null, "", "/");  // keep the token out of the address bar and history
 
@@ -210,7 +236,10 @@ async function api(path, opts = {}) {
   return j;
 }
 function status(msg, cls = "") { const s = $("status"); s.textContent = msg; s.className = cls; }
-function touch() { changes++; dirty = true; $("save").disabled = false; status("Unsaved changes"); }
+function touch() {   // any change: the undo of an earlier paste / cut / delete no longer fits
+  changes++; dirty = true; $("save").disabled = false; status("Unsaved changes");
+  if (undo) { undo = null; showClip(); }
+}
 function clean() { dirty = false; $("save").disabled = true; }
 function adopt(wire) { cfg = {settings: wire.settings || {}, pages: new Map(wire.pages)}; }
 const pageNames = () => [...cfg.pages.keys()];
@@ -224,9 +253,15 @@ function setSlot(slot, val, p = page) {
   pg[k] = pg[k] || {};
   if (val && Object.keys(val).length) pg[k][idxOf(slot)] = val; else delete pg[k][idxOf(slot)];
 }
-function eachKey(fn) {
-  for (const p of cfg.pages.values()) for (const k of Object.values(p.keys || {})) fn(k);
+function eachKey(fn) {   // every key and copied key, and the actions of its double tap / shift + tap
+  const all = [...cfg.pages.values()].flatMap(p => Object.values(p.keys || {}));
+  if (clip) all.push(...clip.items.map(i => i.val));   // so page renames reach a later paste
+  for (const k of all) {
+    fn(k);
+    for (const g of GESTURES) if (k[g]) fn(k[g]);
+  }
 }
+const actOf = (k, g = gesture) => g ? (k[g] || {}) : k;   // the fields one press runs
 
 // ---- tiles ----
 let seq = {}, timers = {};
@@ -240,7 +275,16 @@ async function refreshTile(slot) {
     urls[slot] = URL.createObjectURL(blob);
     const img = document.querySelector(`.slot[data-slot="${slot}"] img`);
     if (img) img.src = urls[slot];
+    badge(slot);
   } catch (e) { status(e.message, "err"); }
+}
+function badge(slot) {   // marks keys that do more than a tap
+  const el = document.querySelector(`.slot[data-slot="${slot}"] .badge`), k = getSlot(slot);
+  if (!el) return;
+  const has = g => k[g] && Object.keys(k[g]).length;
+  el.textContent = k.shift ? "⇧ shift" : [has("double") && "2×", has("shifted") && "⇧"].filter(Boolean).join(" ");
+  el.title = k.shift ? "Shift key" : [has("double") && "has a double-tap action",
+    has("shifted") && "has a shift + tap action"].filter(Boolean).join(", ");
 }
 function refreshSoon(slot) {
   clearTimeout(timers[slot]); timers[slot] = setTimeout(() => refreshTile(slot), 120);
@@ -257,8 +301,9 @@ function buildDock() {
       const img = document.createElement("img"); img.alt = "";
       const num = document.createElement("span"); num.className = "num";
       num.textContent = s < KEYS ? s : "S" + (s - KEYS);
-      b.append(img, num);
-      b.onclick = () => select(s);
+      const badge = document.createElement("span"); badge.className = "badge";
+      b.append(img, num, badge);
+      b.onclick = e => pick(s, e);
       b.ondragstart = e => e.dataTransfer.setData("text/plain", String(s));
       b.ondragover = e => { e.preventDefault(); b.classList.add("over"); };
       b.ondragleave = () => b.classList.remove("over");
@@ -268,8 +313,8 @@ function buildDock() {
         if (isNaN(from) || from === s || kindOf(from) !== kindOf(s)) return;
         const a = getSlot(from), c = getSlot(s);
         setSlot(from, c); setSlot(s, a);
-        modes.delete(page + "\n" + from); modes.delete(page + "\n" + s);
-        liveCustom.delete(page + "\n" + from); liveCustom.delete(page + "\n" + s);
+        forgetModes(from); forgetModes(s);
+        liveCustom.delete(lkey(from)); liveCustom.delete(lkey(s));
         touch(); refreshTile(from); refreshTile(s); select(s);
       };
       host.append(b);
@@ -309,6 +354,8 @@ function renamePage() {
   const n = askName(`Rename page "${page}" to:`, page); if (!n) return;
   cfg.pages = new Map([...cfg.pages].map(([k, v]) => [k === page ? n : k, v]));
   modes.clear(); liveCustom.clear();
+  if (clip && clip.page === page) clip.page = n;
+  showClip();
   eachKey(k => { if (k.page === page) k.page = n; });
   if (cfg.settings.default_page === page) cfg.settings.default_page = n;
   touch(); showPage(n);
@@ -318,10 +365,103 @@ function deletePage() {
   if (!confirm(`Delete page "${page}" and all its keys?`)) return;
   cfg.pages.delete(page); modes.clear(); liveCustom.clear();
   eachKey(k => { if (k.page === page) delete k.page; });
+  eachKey(k => { for (const g of GESTURES) if (k[g] && !Object.keys(k[g]).length) delete k[g]; });
   const first = pageNames()[0];
   if (cfg.settings.default_page === page) cfg.settings.default_page = first;
   touch(); showPage(first, 0);
 }
+
+// ---- selection, copy and paste ----
+let picked = new Set([0]);   // selected slots on the current page; sel is the one being edited
+let clip = null;             // [{slot, val}] copied, with the page they came from
+let undo = null;             // {page, before: [[slot, val]], what} for the last paste / cut / delete
+const clone = v => JSON.parse(JSON.stringify(v));
+const gridOf = s => s < KEYS ? [Math.floor(s / 5), s % 5] : [s - KEYS, 0];
+const slotAt = (strip, r, c) => strip ? (c === 0 && r >= 0 && r < STRIP ? KEYS + r : -1)
+  : (r >= 0 && r < 3 && c >= 0 && c < 5 ? r * 5 + c : -1);
+function pick(s, e) {
+  getSelection()?.removeAllRanges();   // a click on the dock ends any text selection
+  if (e.ctrlKey || e.metaKey) {           // add or remove one key
+    if (picked.has(s) && picked.size > 1) {
+      picked.delete(s);
+      return select(s === sel ? [...picked][picked.size - 1] : sel);
+    }
+    picked.add(s);
+  } else if (e.shiftKey && kindOf(s) === kindOf(sel)) {   // a range, in key order
+    const [a, b] = [Math.min(s, sel), Math.max(s, sel)];
+    for (let i = a; i <= b; i++) picked.add(i);
+  } else picked = new Set([s]);
+  select(s);
+}
+function sorted() { return [...picked].sort((a, b) => a - b); }
+function showClip() {
+  $("paste").disabled = !clip; $("undo").disabled = !undo;
+  $("clipnote").textContent = clip ? `${clip.items.length} copied from "${clip.page}"` : "";
+}
+function remember(what, slots) {   // for Undo; call after touch(), which drops the old one
+  undo = {page, what, before: slots.map(s => [s, clone(getSlot(s))])};
+}
+function copyKeys(cut = false) {
+  const items = sorted().map(s => ({slot: s, val: clone(getSlot(s))}));
+  clip = {page, items};
+  if (cut) {
+    touch(); remember("cut", items.map(i => i.slot));
+    for (const i of items) { setSlot(i.slot, null); forgetModes(i.slot); refreshTile(i.slot); }
+    select(sel);
+  }
+  status(`${cut ? "Cut" : "Copied"} ${items.length} ${items.length === 1 ? "key" : "keys"}`);
+  showClip();
+}
+function pasteKeys() {
+  if (!clip) return;
+  // the copied keys keep their arrangement; the top-left one lands on the selected key
+  const target = sorted()[0];
+  const anyKind = k => clip.items.filter(i => kindOf(i.slot) === k);
+  const mine = anyKind(kindOf(target)), other = clip.items.filter(i => !mine.includes(i));
+  const [top, left] = gridOf(Math.min(...mine.map(i => i.slot)));   // first in reading order
+  const [tr, tc] = gridOf(target), strip = target >= KEYS;
+  const plan = mine.map(i => { const [r, c] = gridOf(i.slot);
+    return [slotAt(strip, r - top + tr, c - left + tc), i.val]; });
+  plan.push(...other.map(i => [i.slot, i.val]));   // the other kind stays where it was
+  if (!mine.length) {
+    status(`Select a ${clip.items[0].slot < KEYS ? "key" : "display slot"} to paste onto`, "err"); return;
+  }
+  if (plan.some(([s]) => s < 0)) {
+    status("Does not fit there: in this arrangement some keys would land off the dock", "err"); return;
+  }
+  touch(); remember("paste", plan.map(([s]) => s));
+  const replaced = plan.filter(([s]) => Object.keys(getSlot(s)).length).length;
+  for (const [s, val] of plan) { setSlot(s, clone(val)); forgetModes(s); refreshTile(s); }
+  picked = new Set(plan.map(([s]) => s));
+  select(plan[0][0]);
+  status(`Pasted ${plan.length} ${plan.length === 1 ? "key" : "keys"}`
+    + (replaced ? ` (${replaced} replaced; Undo or Revert brings ${replaced === 1 ? "it" : "them"} back)` : ""));
+  showClip();
+}
+function deleteKeys() {
+  const slots = sorted().filter(s => Object.keys(getSlot(s)).length);
+  if (!slots.length) return;          // already empty: keep the undo of the last real change
+  touch(); remember("delete", slots);
+  for (const s of slots) { setSlot(s, null); forgetModes(s); refreshTile(s); }
+  select(sel);
+  status(`Cleared ${slots.length} ${slots.length === 1 ? "key" : "keys"}`);
+  showClip();
+}
+function undoLast() {
+  if (!undo) return;
+  const u = undo; undo = null;
+  if (!cfg.pages.has(u.page)) { status("Nothing to undo: that page is gone", "err"); showClip(); return; }
+  for (const [s, val] of u.before) { setSlot(s, val, u.page); forgetModesOn(u.page, s); }
+  touch();
+  if (u.page !== page) showPage(u.page);
+  else { for (const [s] of u.before) refreshTile(s); select(sel); }
+  status(`Undid the ${u.what}`);
+  showClip();
+}
+$("copy").onclick = () => copyKeys();
+$("cut").onclick = () => copyKeys(true);
+$("paste").onclick = pasteKeys;
+$("undo").onclick = undoLast;
 
 // ---- editor ----
 const hex = (v, d) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : d;
@@ -335,28 +475,49 @@ function setSelect(el, value, missingNote = "") {
 }
 function select(slot) {
   stopRec();
+  if (slot !== sel) gesture = "";    // another key starts on its tap action
   sel = slot;
-  document.querySelectorAll(".slot").forEach(b => b.classList.toggle("sel", +b.dataset.slot === slot));
+  if (!picked.has(slot)) picked = new Set([slot]);
+  document.querySelectorAll(".slot").forEach(b => {
+    b.classList.toggle("sel", +b.dataset.slot === slot);
+    b.classList.toggle("picked", picked.has(+b.dataset.slot) && +b.dataset.slot !== slot);
+  });
   const k = getSlot(slot), strip = slot >= KEYS;
-  $("etitle").textContent = strip ? `Display slot ${slot - KEYS} · ${page}` : `Key ${slot} · ${page}`;
+  $("etitle").textContent = (strip ? `Display slot ${slot - KEYS} · ${page}` : `Key ${slot} · ${page}`)
+    + (picked.size > 1 ? ` (${picked.size} selected; editing this one)` : "");
   $("actions").hidden = strip;
   const pg = $("page"); pg.textContent = ""; pg.append(new Option("—", ""));
   for (const name of pageNames()) pg.append(new Option(name, name));
+  if (k.shift || strip) gesture = "";
+  const a = actOf(k);
   document.querySelectorAll("[data-f]").forEach(el => {
-    let v = k[el.dataset.f];
+    let v = (ACTION_FIELDS.includes(el.dataset.f) ? a : k)[el.dataset.f];
     if (Array.isArray(v)) v = v.join("\n");
     v = v == null ? "" : String(v);
     if (el.id === "page") setSelect(el, v, " (missing page)");
     else if (el.id !== "app") el.value = v;   // the application list is filled by showAction
   });
   showLive(k);
-  $("cmdnote").textContent = Array.isArray(k.command)
+  $("cmdnote").textContent = Array.isArray(a.command)
     ? "This key has a list of commands: each line is started separately, at the same time."
     : "Runs as one shell script; several lines are fine.";
   $("bg").value = hex(k.bg, hex(cfg.settings.bg, "#000000"));
   $("fg").value = hex(k.fg, hex(cfg.settings.fg, "#ffffff"));
+  showGestures(k);
   showAction(k);
 }
+function showGestures(k) {
+  document.querySelectorAll("#gtabs button").forEach(b => {
+    const g = b.dataset.g, used = g && Object.keys(actOf(k, g)).length;
+    b.classList.toggle("on", g === gesture);
+    b.setAttribute("aria-pressed", g === gesture);
+    b.hidden = !!(g && k.shift);    // the shift key only arms shift
+    b.textContent = {"": "Tap", double: "Double tap", shifted: "Shift + tap"}[g] + (used ? " •" : "");
+  });
+}
+document.querySelectorAll("#gtabs button").forEach(b => b.onclick = () => {
+  stopRec(); gesture = b.dataset.g; select(sel);
+});
 
 // ---- actions ----
 const ACTION_FIELDS = ["app", "command", "keys", "text", "page", "brightness"];
@@ -388,6 +549,7 @@ const ACTIONS = [
   ...PRESETS,
   {id: "page", label: "Switch page", group: "Stream Dock"},
   {id: "bright", label: "Set dock brightness", group: "Stream Dock"},
+  {id: "shift", label: "Shift key (the next key does its shift action)", group: "Stream Dock"},
   {id: "custom", label: "Several actions at once", group: "Advanced"},
 ];
 function buildActions() {
@@ -409,8 +571,15 @@ function urlCommand(target) {   // ~/ stays outside the quotes so the shell expa
   if (!target) return "";
   return target.startsWith("~/") ? "xdg-open ~/" + shq(target.slice(2)) : "xdg-open " + shq(target);
 }
-const mkey = () => page + "\n" + sel;
+const mkey = () => page + "\n" + sel + "\n" + gesture;   // per press, for the action dropdown
+const lkey = (slot = sel) => page + "\n" + slot;            // per key, for live text
+function forgetModesOn(p, slot) {
+  for (const g of ["", ...GESTURES]) modes.delete(p + "\n" + slot + "\n" + g);
+  liveCustom.delete(p + "\n" + slot);
+}
+function forgetModes(slot) { forgetModesOn(page, slot); }
 function detect(k) {
+  if (k.shift) return "shift";
   const set = ACTION_FIELDS.filter(f => k[f] != null && k[f] !== "");
   if (!set.length) return "none";
   if (set.length > 1) return "custom";
@@ -429,17 +598,19 @@ function fieldOf(mode) {   // the config field an action is stored in
   return {app: "app", url: "command", command: "command", keys: "keys", text: "text",
           page: "page", bright: "brightness"}[mode];
 }
-function showAction(k) {
+function showAction(key) {
   // Keep showing the action the user is working in while it still fits the key:
   // a half-typed command must not flip the dropdown to "Open application".
+  const k = actOf(key);
   const found = detect(k), had = modes.get(mkey());
   const isPreset = PRESETS.some(p => p.id === had);
-  const keep = had && (isPreset ? found === had
+  const keep = had && found !== "shift" && had !== "shift" && (isPreset ? found === had
     : had === "custom" || found === "none"
       || (fieldOf(had) === fieldOf(found) && (had !== "url" || parseUrl(k.command) != null)));
   const mode = keep ? had : found;
   modes.set(mkey(), mode);
   $("action").value = mode;
+  $("action").querySelector('option[value="shift"]').hidden = !!gesture;
   document.querySelectorAll("[data-for]").forEach(el =>
     el.hidden = !el.dataset.for.split(" ").includes(mode));
   $("url").value = parseUrl(k.command) ?? "";
@@ -451,16 +622,31 @@ function showAction(k) {
   $("actnote").textContent = preset
     ? (preset.fields.keys ? `Sends the ${preset.fields.keys} key.`
        : preset.fields.command ? `Runs: ${preset.fields.command}` : "")
-    : mode === "app" ? (k.icon ? "This key uses the icon you chose. Remove it (×) to show the application's own icon."
+    : mode === "shift" ? "Press this key, then another key, to run that key's Shift + tap action (or its tap action if it has none). The key lights up while shift is on and turns off after 5 seconds."
+    : gesture === "double" && mode !== "none" ? `A single tap on this key now waits ${cfg.settings.double_tap_ms || 300} ms to see whether a second tap follows.`
+    : gesture === "shifted" && mode !== "none" && !hasShiftKey() ? "No key on this page is a shift key yet: pick one and set its action to Shift key."
+    : gesture === "shifted" && mode === "none" ? "Without a shift action, shift + this key does the normal tap action."
+    : mode === "app" && gesture ? "The key keeps the look of its tap action; this application opens on " + (gesture === "double" ? "a double tap." : "shift + tap.")
+    : mode === "app" ? (key.icon ? "This key uses the icon you chose. Remove it (×) to show the application's own icon."
                                : "The key shows the application's icon unless you choose a different one.")
     : mode === "custom" ? "Everything filled in runs on one press: application, command, shortcut, text, brightness, then the page switch."
     : "";
 }
+// shift works within a page: the next key press uses it up, so it never reaches another page
+function hasShiftKey() { return Object.values((cfg.pages.get(page) || {}).keys || {}).some(k => k.shift); }
 $("action").onchange = e => {
-  const mode = e.target.value, k = {...getSlot(sel)};
+  const mode = e.target.value, key = {...getSlot(sel)};
+  const k = gesture ? {...actOf(key)} : key;
   const preset = PRESETS.find(p => p.id === mode);
   const before = PRESETS.find(p => p.id === detect(k));
-  if (before && k.icon === "builtin:" + before.icon) delete k.icon;   // icon we added ourselves
+  if (!gesture && before && k.icon === "builtin:" + before.icon) delete k.icon;   // icon we added ourselves
+  if (mode === "shift") {
+    if ((key.double || key.shifted) && !confirm("A shift key only switches shift on. Remove this key's double-tap and shift + tap actions?")) {
+      select(sel); return;
+    }
+    for (const f of [...ACTION_FIELDS, ...GESTURES]) delete k[f];
+    k.shift = true;
+  } else delete k.shift;
   if (mode !== "custom") {
     // switching between views of the same thing (a preset's shortcut -> "Keyboard shortcut")
     // keeps the value; everything else the old action stored goes
@@ -469,9 +655,12 @@ $("action").onchange = e => {
   }
   if (preset) {
     Object.assign(k, preset.fields);
-    if (!k.icon && !k.label) k.icon = "builtin:" + preset.icon;
+    if (!gesture && !k.icon && !k.label) k.icon = "builtin:" + preset.icon;
   }
-  setSlot(sel, k); touch(); refreshSoon(sel);
+  if (gesture) {
+    if (Object.keys(k).length) key[gesture] = k; else delete key[gesture];
+  }
+  setSlot(sel, key); touch(); refreshSoon(sel);
   modes.set(mkey(), mode);
   select(sel);
 };
@@ -608,7 +797,7 @@ function fillLivePresets() {
 }
 function showLive(k) {
   const live = k.live || "";
-  const mode = liveCustom.has(mkey()) ? "custom"
+  const mode = liveCustom.has(lkey()) ? "custom"
     : livePresets().some(s => s.id === live) ? live : live ? "custom" : "";
   $("livepreset").value = mode;
   $("live").hidden = mode !== "custom";
@@ -620,16 +809,18 @@ function showLive(k) {
 $("livepreset").onchange = e => {
   if (!cfg) return;
   const mode = e.target.value, s = livePresets().find(x => x.id === mode);
-  if (mode === "custom") liveCustom.add(mkey()); else liveCustom.delete(mkey());
+  if (mode === "custom") liveCustom.add(lkey()); else liveCustom.delete(lkey());
   if (s) { edit("live", s.id); edit("interval", s.interval); }
   else if (!mode) { edit("live", ""); edit("interval", ""); }
   select(sel);                       // custom keeps the current value, ready to be changed
   if (mode === "custom") $("live").focus();
 };
 fillLivePresets();
-function edit(field, value, slot = sel, p = page) {
+function edit(field, value, slot = sel, p = page, g = gesture) {
   if (!cfg.pages.has(p)) return;
-  const k = {...getSlot(slot, p)};
+  const key = {...getSlot(slot, p)};
+  if (!ACTION_FIELDS.includes(field)) g = "";
+  const k = g ? {...actOf(key, g)} : key;
   if (field === "command" && Array.isArray(k.command)) {   // keep a list a list
     const lines = String(value).split("\n").map(s => s.trim()).filter(Boolean);
     value = lines.length > 1 ? lines : (lines[0] || "");
@@ -637,7 +828,9 @@ function edit(field, value, slot = sel, p = page) {
   if (field === "font_size" || field === "interval") value = value === "" ? "" : Number(value);
   if (value === "" || value == null || (typeof value === "number" && isNaN(value))) delete k[field];
   else k[field] = value;
-  setSlot(slot, k, p); touch();
+  if (g) { if (Object.keys(k).length) key[g] = k; else delete key[g]; }
+  setSlot(slot, key, p); touch();
+  if (p === page && slot === sel) showGestures(key);
   if (p === page) refreshSoon(slot);
 }
 document.querySelectorAll("[data-f]").forEach(el =>
@@ -646,7 +839,7 @@ $("bg").oninput = e => edit("bg", e.target.value);
 $("fg").oninput = e => edit("fg", e.target.value);
 $("bgreset").onclick = () => { edit("bg", ""); select(sel); };
 $("fgreset").onclick = () => { edit("fg", ""); select(sel); };
-$("clearkey").onclick = () => { modes.delete(mkey()); liveCustom.delete(mkey()); setSlot(sel, null); touch(); refreshTile(sel); select(sel); };
+$("clearkey").onclick = () => { forgetModes(sel); liveCustom.delete(lkey()); setSlot(sel, null); touch(); refreshTile(sel); select(sel); };
 $("upload").onclick = () => $("file").click();
 $("file").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
@@ -688,14 +881,25 @@ function stopRec() {
 }
 $("record").onclick = () => {
   if (recording) return stopRec();
-  recording = {page, slot: sel};
+  recording = {page, slot: sel, gesture};
   $("record").classList.add("rec"); $("record").textContent = "Press keys… (Esc cancels)";
 };
 window.addEventListener("blur", stopRec);
 window.addEventListener("mousedown", e => { if (recording && e.target !== $("record")) stopRec(); }, true);
 window.addEventListener("keydown", e => {
   if (!recording) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+    const ctrl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
+    if (ctrl && key === "s") { e.preventDefault(); save(); return; }
+    // copy and paste of keys, unless the user is typing or a dialog is open
+    if (!cfg || e.altKey || $("picker").open
+        || e.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    const text = getSelection();     // page text selected: Ctrl+C / X / A are the browser's
+    if (ctrl && "cxa".includes(key) && text && !text.isCollapsed) return;
+    const act = ctrl && !e.shiftKey ? {c: () => copyKeys(), x: () => copyKeys(true), v: pasteKeys,
+        z: undoLast, a: () => { picked = new Set(Array.from({length: sel < KEYS ? KEYS : STRIP},
+          (_, i) => i + (sel < KEYS ? 0 : KEYS))); select(sel); }}[key]
+      : !ctrl && (e.key === "Delete" || e.key === "Backspace") ? deleteKeys : null;
+    if (act) { e.preventDefault(); act(); }
     return;
   }
   e.preventDefault(); e.stopPropagation();
@@ -706,8 +910,8 @@ window.addEventListener("keydown", e => {
   if (!key) { status(`Cannot record that key (${e.key}); type its X key name instead`, "err"); stopRec(); return; }
   const combo = [...mods, key].join("+"), r = recording;
   stopRec();
-  edit("keys", combo, r.slot, r.page);
-  if (r.slot === sel && r.page === page) $("keys_").value = combo;
+  edit("keys", combo, r.slot, r.page, r.gesture);
+  if (r.slot === sel && r.page === page && r.gesture === gesture) $("keys_").value = combo;
 }, true);
 
 // ---- global settings ----
@@ -716,7 +920,13 @@ function renderGlobal() {
   $("bright").value = b; $("brightv").textContent = b + "%";
   $("gbg").value = hex(cfg.settings.bg, "#000000"); $("gfg").value = hex(cfg.settings.fg, "#ffffff");
   $("dock").classList.toggle("left-strip", cfg.settings.strip_side === "left");
+  $("dtap").value = cfg.settings.double_tap_ms ?? "";
 }
+$("dtap").oninput = e => {
+  const v = e.target.value === "" ? NaN : Math.round(+e.target.value);
+  if (isNaN(v)) delete cfg.settings.double_tap_ms; else cfg.settings.double_tap_ms = v;
+  touch();
+};
 $("bright").oninput = e => { cfg.settings.brightness = +e.target.value;
   $("brightv").textContent = e.target.value + "%"; touch(); };
 $("defpage").onchange = e => { cfg.settings.default_page = e.target.value; touch(); };
@@ -739,7 +949,7 @@ function canon(v) {   // JSON with sorted keys and no empty objects, for compari
 async function load() {
   try {
     const r = await api("/api/config");
-    modes.clear(); liveCustom.clear(); adopt(r.config); $("path").textContent = r.path;
+    modes.clear(); liveCustom.clear(); undo = null; showClip(); adopt(r.config); $("path").textContent = r.path;
     showAll(); clean(); status("");
   } catch (e) { status(e.message, "err"); }
 }

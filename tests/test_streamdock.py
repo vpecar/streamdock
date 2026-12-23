@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 import urllib.error
@@ -196,6 +197,33 @@ class Config(unittest.TestCase):
         again = config.clean_config(tomllib.loads(config.to_toml(cfg)))
         self.assertEqual(cfg, again)
 
+    def test_gestures_roundtrip(self):
+        raw = {"settings": {"double_tap_ms": 5000},
+               "pages": {"a": {"keys": {
+                   "0": {"label": "P", "keys": "XF86AudioPlay",
+                         "double": {"keys": "XF86AudioNext", "label": "dropped", "shift": True},
+                         "shifted": {"command": ["a", " ", "b"], "page": "a"}},
+                   "1": {"label": "Shift", "shift": True, "command": "dropped",
+                         "double": {"keys": "x"}},
+                   "2": {"shift": "yes", "double": "not a table", "shifted": {}},
+                   "3": {"double": {"brightness": "bright"}}},
+                   "strip": {"0": {"label": "S", "shift": True, "double": {"keys": "x"}}}}}}
+        cfg = config.clean_config(raw)
+        keys = cfg["pages"]["a"]["keys"]
+        self.assertEqual(cfg["settings"]["double_tap_ms"], 1000)   # clamped
+        self.assertEqual(keys["0"], {"label": "P", "keys": "XF86AudioPlay",
+                                     "double": {"keys": "XF86AudioNext"},
+                                     "shifted": {"command": ["a", "b"], "page": "a"}})
+        self.assertEqual(keys["1"], {"label": "Shift", "shift": True})
+        self.assertNotIn("2", keys)
+        self.assertNotIn("3", keys)
+        self.assertEqual(cfg["pages"]["a"]["strip"]["0"], {"label": "S"})
+        text = config.to_toml(cfg)
+        self.assertIn("[pages.a.keys.0.double]", text)
+        self.assertEqual(config.clean_config(tomllib.loads(text)), cfg)
+        self.assertNotIn("double_tap_ms", config.clean_config(
+            {"settings": {"double_tap_ms": True}})["settings"])
+
     def test_nasty_strings(self):
         cfg = {"settings": {}, "pages": {'we"ird [page]\n': {"keys": {"0": {
             "label": 'a"b\\c\n\x7f\u00e9', "command": ["x 'y'", 'z "w"'], "text": "\t\x01"}}}}}
@@ -296,6 +324,79 @@ class DaemonLogic(unittest.TestCase):
         d.apps["x.desktop"]["icon_path"] = "/some/icon.png"
         self.assertEqual(apps.decorate(d.slot_cfg("a", 0), look), ("/some/icon.png", ""))
         d.draw_page(force=True)          # a missing icon file must not raise
+
+    def gestures(self):
+        d, _ = self.make('[settings]\ndouble_tap_ms = 200\n'
+                         '[pages.a.keys.0]\ncommand = "tap0"\n'
+                         '[pages.a.keys.0.double]\ncommand = "double0"\n'
+                         '[pages.a.keys.0.shifted]\ncommand = "shift0"\n'
+                         '[pages.a.keys.1]\ncommand = "tap1"\n'
+                         '[pages.a.keys.2]\nlabel = "Shift"\nshift = true\n')
+        ran = []
+        d._spawn = ran.append
+        return d, ran
+
+    def test_double_tap(self):
+        d, ran = self.gestures()
+        t = time.monotonic()
+        d.press(1, t)
+        self.assertEqual(ran, ["tap1"])                  # no double action: at once
+        d.press(0, t)
+        self.assertEqual(ran, ["tap1"])                  # waits for a second tap
+        d.press(0, t + 0.15)
+        self.assertEqual((ran, d.pending), (["tap1", "double0"], None))
+        ran.clear()
+        d.press(0, t)
+        d.press(1, t + 0.05)                             # another key: first was a tap
+        self.assertEqual(ran, ["tap0", "tap1"])
+        ran.clear()
+        d.press(0, t)
+        d.press(0, t + 0.3)                              # too slow: two single taps
+        self.assertEqual(ran, ["tap0"])
+        d.pending = ("a", 0, time.monotonic() - 1)
+        d.run_timers()
+        self.assertEqual((ran, d.pending), (["tap0", "tap0"], None))
+
+    def test_press_right_after_a_page_switch_tap(self):
+        d, _ = self.make('[pages.a.keys.0]\npage = "b"\n[pages.a.keys.0.double]\ncommand = "x"\n'
+                         '[pages.a.keys.1]\ncommand = "a1"\n[pages.b.keys.1]\ncommand = "b1"\n')
+        ran = []
+        d._spawn = ran.append
+        t = time.monotonic()
+        d.press(0, t)
+        d.press(1, t + 0.1)          # meant for page a's key 1, which is no longer shown
+        self.assertEqual((d.page, ran), ("b", []))
+
+    def test_single_tap_waits_for_queued_press(self):
+        d, ran = self.gestures()
+        d.pending = ("a", 0, time.monotonic() - 0.01)
+        d.events.put(("key", 0, d.pending[2] - 0.05))   # second tap, stamped in time
+        d.run_timers()
+        self.assertEqual(ran, [])
+        d.step()
+        self.assertEqual(ran, ["double0"])
+
+    def test_shift(self):
+        d, ran = self.gestures()
+        d.draw_page(force=True)
+        d.dock.images.clear()
+        d.press(2)
+        self.assertTrue(d.shift_until)
+        self.assertEqual(d.dock.images, [2])             # shift key drawn inverted
+        d.press(0)                                       # shifted action, no double wait
+        self.assertEqual((ran, d.shift_until, d.pending), (["shift0"], 0.0, None))
+        d.press(2); d.press(1)                           # no shifted action: normal tap
+        self.assertEqual(ran, ["shift0", "tap1"])
+        d.press(2); d.press(2)                           # pressing shift again cancels it
+        self.assertEqual(d.shift_until, 0.0)
+        d.press(2)
+        d.shift_until = time.monotonic() - 1             # times out
+        d.run_timers()
+        self.assertEqual(d.shift_until, 0.0)
+        d.dock.images.clear()
+        d.press(0)
+        d.press(2)                                       # shift flushes a waiting tap
+        self.assertEqual(ran[-1], "tap0")
 
     def test_bad_reload_keeps_config(self):
         d, path = self.make('[pages.a.keys.0]\nlabel="A"\n')

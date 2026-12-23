@@ -98,11 +98,14 @@ def main(argv=None) -> int:
                                                else "#3c1414"), refresh=False)
                 d.refresh()
             elif args.cmd == "monitor":
+                def stamp() -> str:  # milliseconds, so hold times can be read off
+                    t = time.time()
+                    return time.strftime("%H:%M:%S", time.localtime(t)) + f".{int(t * 1000) % 1000:03d}"
                 d.on_key = lambda slot, down: print(
-                    f"{time.strftime('%H:%M:%S')} key {slot} {'down' if down else 'up'}",
-                    flush=True)
+                    f"{stamp()} key {slot} {'down' if down else 'up'}", flush=True)
                 if args.raw:
-                    d.raw_hook = lambda data: print("  raw", data[:16].hex(), flush=True)
+                    d.raw_hook = lambda data: print(
+                        f"{stamp()}   raw {data[:16].hex()}", flush=True)
                 gone = threading.Event()
                 d.on_disconnect = gone.set
                 d.start(passive=True)

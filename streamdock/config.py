@@ -15,6 +15,8 @@ DEFAULT_CONFIG = os.path.join(
 
 STR_FIELDS = ("label", "icon", "bg", "fg", "font", "live", "app", "keys", "text", "page",
               "brightness")
+ACTION_FIELDS = ("app", "command", "keys", "text", "page", "brightness")
+GESTURES = ("double", "shifted")    # sub-tables with the actions of a double tap / shift + tap
 SETTING_STR = ("default_page", "bg", "fg", "font", "strip_side")
 _BARE = re.compile(r"^[A-Za-z0-9_-]+$")
 _BRIGHT = re.compile(r"^[+-]?\d{1,3}$")
@@ -58,8 +60,15 @@ def to_toml(cfg: dict) -> str:
         wrote = False
         for kind in ("keys", "strip"):
             for idx in sorted(page.get(kind, {}), key=int):
-                out += ["", f"[pages.{_key(name)}.{kind}.{idx}]"]
-                out += [f"{_key(k)} = {_value(v)}" for k, v in page[kind][idx].items()]
+                slot = page[kind][idx]
+                head = f"pages.{_key(name)}.{kind}.{idx}"
+                out += ["", f"[{head}]"]
+                out += [f"{_key(k)} = {_value(v)}" for k, v in slot.items()
+                        if not isinstance(v, dict)]
+                for sub, table in slot.items():   # [pages.x.keys.3.double] after the key
+                    if isinstance(table, dict):
+                        out += ["", f"[{head}.{_key(sub)}]"]
+                        out += [f"{_key(k)} = {_value(v)}" for k, v in table.items()]
                 wrote = True
         if not wrote:
             out += ["", f"[pages.{_key(name)}]"]
@@ -77,7 +86,13 @@ def _num(v, lo, hi, integer=False):
     return int(n) if integer or n == int(n) else n
 
 
-def clean_slot(raw) -> dict:
+def clean_actions(raw) -> dict:
+    """The action fields of a double tap / shift + tap table."""
+    c = clean_slot(raw, gestures=False)
+    return {k: v for k, v in c.items() if k in ACTION_FIELDS}
+
+
+def clean_slot(raw, gestures: bool = True) -> dict:
     """Keep only known, non-empty, correctly typed fields of one key."""
     out = {}
     if not isinstance(raw, dict):
@@ -103,6 +118,15 @@ def clean_slot(raw) -> dict:
         out["font_size"] = n
     if "live" in out and (n := _num(raw.get("interval"), 1, 86400)) is not None:
         out["interval"] = n
+    if gestures:
+        if raw.get("shift") is True:
+            # the shift key does nothing else when pressed
+            out = {k: v for k, v in out.items() if k not in ACTION_FIELDS}
+            out["shift"] = True
+        else:
+            for g in GESTURES:
+                if (acts := clean_actions(raw.get(g))):
+                    out[g] = acts
     return out
 
 
@@ -116,6 +140,9 @@ def clean_config(raw) -> dict:
     for f in SETTING_STR:
         if isinstance(rs.get(f), str) and _text(rs[f]).strip():
             settings[f] = _text(rs[f]).strip()
+    if not isinstance(rs.get("double_tap_ms"), bool) and (
+            n := _num(rs.get("double_tap_ms"), 100, 1000, integer=True)) is not None:
+        settings["double_tap_ms"] = n
     pages = {}
     rp = raw.get("pages")
     if isinstance(rp, list):  # the editor sends [[name, page], ...] to keep the order

@@ -32,8 +32,17 @@
 # If a key has several actions they all run. The display slots only take the
 # appearance options (label, icon, colours, font, live).
 #
+# Double tap and shift (the dock cannot tell a long press from a short one):
+#   [pages.main.keys.N.double]    actions for two quick presses of key N
+#   [pages.main.keys.N.shifted]   actions for the shift key, then key N
+#                                 (without one, shift + key N does the normal action)
+#   shift = true                  makes a key the shift key; it does nothing else and
+#                                 works for the keys on its own page
+# Both tables take the action options above: app, command, keys, text, page, brightness.
+#
 # [settings] holds brightness (0-100), default_page, and default bg / fg / font for
 # all keys. strip_side = "left" or "right" only changes how the editor draws the dock.
+# double_tap_ms = 300 is how long a key with a double-tap action waits for the second tap.
 
 [settings]
 brightness = 60

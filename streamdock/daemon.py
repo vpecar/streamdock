@@ -17,6 +17,7 @@ from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_SIZE, StreamDock,
 from . import apps, icons, render, stats
 from .render import render_tile
 
+SHIFT_TIMEOUT = 5.0   # seconds an armed shift key waits for the next key
 _SESSION_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
 
@@ -59,6 +60,9 @@ class Daemon:
         self.use_scopes = False
         self.connect_error = ""
         self.apps: dict | None = None      # installed applications, scanned when needed
+        self.pending: tuple[str, int, float] | None = None  # (page, slot, deadline) of a tap
+        #                                     that may still become a double tap
+        self.shift_until = 0.0              # monotonic deadline while shift is armed
         self.stop = False
 
     # ---- config ----------------------------------------------------------
@@ -106,11 +110,13 @@ class Daemon:
         if "live" in c:
             label = self.live_text.get((self.page, slot), label)
         size = KEY_SIZE if slot < KEY_COUNT else STRIP_SIZE
+        bg, fg = c.get("bg", d.get("bg", "#000000")), c.get("fg", d.get("fg", "#ffffff"))
+        if c.get("shift") and self.shift_until:
+            bg, fg = fg, bg                 # an armed shift key is shown inverted
         failures = icons.fc_failures
         try:
             jpeg = _tile_jpeg(
-                size, label, icon, _mtime(icon), c.get("bg", d.get("bg", "#000000")),
-                c.get("fg", d.get("fg", "#ffffff")), c.get("font", d.get("font", "")),
+                size, label, icon, _mtime(icon), bg, fg, c.get("font", d.get("font", "")),
                 c.get("font_size", 0))
             if icons.fc_failures != failures:   # fontconfig hiccup: do not keep that tile
                 _tile_jpeg.cache_clear()
@@ -207,8 +213,70 @@ class Daemon:
             except Exception as e:
                 log(f"action failed: {e}")
 
-    def run_actions(self, slot: int) -> None:
+    # ---- key presses: tap, double tap, shift + tap ------------------------
+    def press(self, slot: int, at: float | None = None) -> None:
+        """One key press from the dock (it reports clicks only, never how long).
+
+        at is when the dock reported it (time.monotonic()), so a busy moment
+        in the main loop cannot turn a double tap into two taps.
+        """
+        now = time.monotonic() if at is None else at
+        if self.pending:
+            p_page, p_slot, deadline = self.pending
+            self.pending = None
+            if (p_page, p_slot) == (self.page, slot) and now <= deadline:
+                self.run_actions(slot, "double")
+                return
+            if p_page == self.page:
+                page = self.page
+                self.run_actions(p_slot)     # another key came first: that was a single tap
+                if self.page != page:
+                    # the tap switched page while its old page was still on screen,
+                    # so this press was meant for a key that is no longer there
+                    log(f"key {slot}: ignored, page changed to '{self.page}' just before")
+                    return
         c = self.slot_cfg(self.page, slot)
+        if c.get("shift"):
+            self.set_shift(not self.shift_until)
+            return
+        if self.shift_until:
+            self.set_shift(False)
+            self.run_actions(slot, "shifted" if "shifted" in c else None)
+            return
+        if "double" in c:
+            ms = self.cfg["settings"].get("double_tap_ms", 300)
+            self.pending = (self.page, slot, now + ms / 1000)
+            return
+        self.run_actions(slot)
+
+    def set_shift(self, on: bool) -> None:
+        self.shift_until = time.monotonic() + SHIFT_TIMEOUT if on else 0.0
+        if self.dock:
+            self.draw_page()
+
+    def next_timer(self) -> float:
+        """Seconds until a waiting single tap or the shift timeout is due (at most 0.5)."""
+        due = [t for t in (self.pending and self.pending[2], self.shift_until) if t]
+        return max(0.0, min(min(due) - time.monotonic(), 0.5)) if due else 0.5
+
+    def run_timers(self) -> None:
+        """Run a single tap whose double-tap window has passed; cancel a stale shift."""
+        now = time.monotonic()
+        # wait while events are queued: one may be the second tap, stamped in time
+        if self.pending and now > self.pending[2] and self.events.empty():
+            p_page, p_slot, _ = self.pending
+            self.pending = None
+            if p_page == self.page:
+                self.run_actions(p_slot)
+        if self.shift_until and now >= self.shift_until:
+            log("shift cancelled (no key pressed)")
+            self.set_shift(False)
+
+    def run_actions(self, slot: int, gesture: str | None = None) -> None:
+        c = self.slot_cfg(self.page, slot)
+        if gesture:
+            c = c.get(gesture, {})
+            slot = f"{slot} ({'double tap' if gesture == 'double' else 'shift'})"
         if "app" in c:
             app = self.app(c["app"])
             if app:
@@ -240,6 +308,7 @@ class Daemon:
             return
         self.page = name
         self.live_due.clear()
+        self.pending = None
         if self.dock:
             self.draw_page()
 
@@ -280,7 +349,8 @@ class Daemon:
         dock = None
         try:
             dock = StreamDock()
-            dock.on_key = lambda slot, pressed: self.events.put(("key", slot, pressed))
+            dock.on_key = lambda slot, pressed: self.events.put(
+                ("key", slot, time.monotonic() if pressed else None))
             dock.on_disconnect = lambda d=dock: self.events.put(("gone", d, None))
             dock.start(brightness=self.brightness)
             self.dock = dock
@@ -300,6 +370,7 @@ class Daemon:
 
     def drop(self) -> None:
         dock, self.dock = self.dock, None
+        self.pending, self.shift_until = None, 0.0
         if dock:
             dock.close(blank=False)
             log("device disconnected, waiting for it to come back")
@@ -344,9 +415,17 @@ class Daemon:
             self.events.put(("reload", None, None))
             self.cfg_mtime = _mtime(self.config_path)
         try:
-            kind, a, b = self.events.get(timeout=0.5)
+            # presses already queued are handled before any timer, see press()
+            kind, a, b = self.events.get(timeout=self.next_timer())
         except queue.Empty:
+            self.run_timers()
             return
+        try:
+            self.handle(kind, a, b)
+        finally:
+            self.run_timers()
+
+    def handle(self, kind, a, b) -> None:
         if kind == "quit":
             self.stop = True
         elif kind == "gone":
@@ -354,10 +433,11 @@ class Daemon:
                 self.drop()
         elif kind == "reload":
             if self.load_config() and self.dock:
+                self.pending, self.shift_until = None, 0.0
                 self.reinit()
         elif kind == "key":
-            if b and self.dock:
-                self.run_actions(a)
+            if b and self.dock:          # b: when it was pressed, None for a release
+                self.press(a, b)
         elif kind == "live":
             self.live_busy.discard(a)
             if self.live_text.get(a) != b:

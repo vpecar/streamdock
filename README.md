@@ -50,7 +50,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.2.0_all.deb
+sudo apt install ./streamdock_0.3.0_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you
@@ -88,7 +88,7 @@ In the commands below use `bin/streamdockctl` instead of `streamdockctl`.
 ```sh
 streamdockctl gui                 # edit keys in the browser (also "Stream Dock" in the app menu)
 streamdockctl info            # device and firmware
-streamdockctl monitor         # print key presses
+streamdockctl monitor         # print key presses (-r adds the raw reports)
 streamdockctl brightness 40
 streamdockctl text 0 "Hi"     # one-off text on key 0
 streamdockctl image 3 a.png   # one-off image on key 3
@@ -121,6 +121,47 @@ script of yours), or one of the built-in values, which need no command:
 Built-in values show a short title over the number (`CPU` / `23%`); set `label` on the same
 key to use your own title. In the editor they are in the **Live text** list, next to the clock presets and
 **Custom command…**.
+
+### Double tap and shift
+
+The dock only reports that a key was clicked, not how long it was held, so there is no
+long press. Instead each key can do up to three things:
+
+- **Tap**: the normal action.
+- **Double tap**: two quick presses of the same key. Only keys that have a double-tap action
+  wait for a second tap (300 ms, `double_tap_ms` in `[settings]`); all other keys react at once.
+- **Shift + tap**: make one key a shift key (`shift = true`, or **Shift key** in the editor's
+  Action list). Press it, then another key on the same page: that key runs its shift action, or its
+  tap action if it has none. Each page that uses shift needs its own shift key. The shift key is shown inverted while shift is on, and shift turns off after 5 seconds
+  or when you press the shift key again.
+
+```toml
+[pages.main.keys.6]
+icon = "builtin:play-pause"
+keys = "XF86AudioPlay"
+
+[pages.main.keys.6.double]          # double tap: next track
+keys = "XF86AudioNext"
+
+[pages.main.keys.6.shifted]         # shift, then this key: previous track
+keys = "XF86AudioPrev"
+
+[pages.main.keys.11]
+label = "Shift"
+shift = true
+```
+
+A `double` or `shifted` table takes the same actions as a key: `app`, `command`, `keys`, `text`,
+`page` and `brightness`. In the editor, pick **Tap**, **Double tap** or **Shift + tap** above the
+action fields; keys with extra actions are marked `2×` and `⇧` in the corner.
+
+### Copy and paste keys
+
+In the editor, Ctrl+click or Shift+click selects several keys (Ctrl+A selects all). Ctrl+C / Ctrl+X
+copy or cut them, and Ctrl+V pastes them onto this or another page: they keep their arrangement,
+with the top-left one landing on the selected key. Delete clears the selected keys and Ctrl+Z undoes
+the last paste, cut or delete. The **Copy**, **Cut**, **Paste** and **Undo** buttons under the dock do the same.
+Nothing reaches the dock until you save.
 
 The editor rewrites the config file, so comments in a hand-written file are lost on the
 first save; the original is kept once as `config.toml.bak`. The editor listens on
