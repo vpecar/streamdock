@@ -15,10 +15,12 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, apps, icons, stats
+from PIL import Image
+
+from . import __version__, apps, icons, players, stats
 from .config import clean_slot, clip_label, load_config, save_config
-from .device import KEY_SIZE, STRIP_SIZE
-from .render import load_icon, render_tile
+from .device import KEY_SIZE, STRIP_COUNT, STRIP_SIZE
+from .render import load_icon, render_song, render_tile
 
 MAX_BODY = 8 * 1024 * 1024
 
@@ -42,7 +44,6 @@ def _data_url(img) -> str:
 
 
 def builtin_icons() -> list[dict]:
-    from PIL import Image
     out = []
     for name in icons.ICONS:
         mask = icons.glyph(name, 40)
@@ -50,6 +51,27 @@ def builtin_icons() -> list[dict]:
         img.putalpha(mask)
         out.append({"name": name, "png": _data_url(img)})
     return out
+
+
+def current_song(srv, kind: str) -> dict:
+    """The song to preview with: the one playing or paused, else an example."""
+    try:
+        song = players.now_playing()
+    except players.PlayerError:
+        song = None
+    if song:
+        art = None
+        if kind in ("cover", "cover-song"):
+            with srv.art_lock:          # requests at the same moment share one download
+                stamp = players.art_stamp(song["art_url"])
+                if srv.art[0] != stamp or srv.art[1] is None:
+                    srv.art = (stamp, players.load_art(song["art_url"]))
+                art = srv.art[1]
+        return {**song, "art": art}
+    art = Image.new("RGBA", (128, 128), "#3b5b8c")
+    note = icons.glyph("music", 96)
+    art.paste(Image.new("RGB", note.size, "white"), (16, 16), note)
+    return {"title": "Song title", "artist": "Artist", "album": "Album", "art": art}
 
 
 def app_list(srv) -> list[dict]:
@@ -146,6 +168,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"apps": app_list(self.server)})
             except Exception as e:
                 return self._json({"error": f"cannot list applications: {e}"}, 500)
+        if url.path == "/api/players":
+            try:
+                app_list(self.server)
+            except Exception:           # still show what is running
+                pass
+            try:
+                running = players.list_players()
+            except players.PlayerError:
+                running = []
+            return self._json({"players": players.overview(
+                running, list((self.server.apps or {}).values()))})
         if url.path == "/api/config":
             try:
                 return self._json({"config": _wire(load_config(self.server.config_path)),
@@ -176,16 +209,24 @@ class Handler(BaseHTTPRequestHandler):
                     app_list(self.server)
                 icon, label = apps.decorate(slot, lambda i: (self.server.apps or {}).get(i))
                 if stats.is_stat(slot.get("live")):   # show the real value
-                    label = clip_label(stats.read(slot["live"], slot.get("label", "")))
+                    song = stats.is_song(slot["live"])
+                    label = clip_label(stats.read(slot["live"], slot.get("label", "")),
+                                       *((12, 120) if song else ()))
                 elif "live" in slot and not label:
                     label = "live"
-                img = render_tile(
-                    STRIP_SIZE if req.get("strip") else KEY_SIZE, label=label,
-                    icon=icon,
+                size = STRIP_SIZE if req.get("strip") else KEY_SIZE
+                look = dict(
                     bg=slot.get("bg") or str(st.get("bg") or "#000000"),
                     fg=slot.get("fg") or str(st.get("fg") or "#ffffff"),
-                    font=slot.get("font") or str(st.get("font") or ""),
-                    font_size=slot.get("font_size", 0))
+                    font=slot.get("font") or str(st.get("font") or ""))
+                if req.get("playing") and slot.get("playing"):   # its look while music plays
+                    tiles = render_song(slot["playing"], current_song(self.server, slot["playing"]), size, STRIP_COUNT, **look)
+                    img = Image.new("RGBA", (size, len(tiles) * (size + 8) - 8))
+                    for i, t in enumerate(tiles):
+                        img.paste(t, (0, i * (size + 8)))
+                else:
+                    img = render_tile(size, label=label, icon=icon, wrap=stats.is_song(slot.get("live")),
+                                      font_size=slot.get("font_size", 0), **look)
                 buf = io.BytesIO()
                 img.save(buf, "PNG")
                 return self._send(200, buf.getvalue(), "image/png")
@@ -229,6 +270,7 @@ def make_server(config_path: str, port: int = 0) -> ThreadingHTTPServer:
     srv.last_seen, srv.bye_at = time.monotonic(), 0.0
     srv.apps, srv.apps_lock = None, threading.Lock()
     srv.nonce = ""
+    srv.art, srv.art_lock = (None, None), threading.Lock()     # last cover previewed
     srv.config_path = os.path.abspath(os.path.expanduser(config_path))
     srv.icon_dir = os.path.join(os.path.dirname(srv.config_path), "icons")
     with open(os.path.join(os.path.dirname(__file__), "gui.html"), encoding="utf-8") as f:

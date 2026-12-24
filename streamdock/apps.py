@@ -70,8 +70,18 @@ def _shown_here(entry) -> bool:
     return (not only or bool(only & desktops)) and not (never & desktops)
 
 
+def _media_kind(entry) -> str:
+    """"player" for media players, "browser" for web browsers, else ""."""
+    cats = set(entry.get("Categories", "").split(";"))
+    if "Settings" in cats or entry.get("Name", "").strip().endswith("Settings"):
+        return ""
+    if "Player" in cats and cats & {"AudioVideo", "Audio", "Video"}:
+        return "player"
+    return "browser" if "WebBrowser" in cats else ""
+
+
 def list_apps() -> list[dict]:
-    """[{id, name, command, icon_path}] sorted by name; user entries override system ones."""
+    """[{id, name, command, media, icon_path}] sorted by name; user entries override system ones."""
     roots = _icon_roots()
     apps: dict[str, dict] = {}
     for d in reversed(_DATA_DIRS):          # later (user) directories win
@@ -99,6 +109,7 @@ def list_apps() -> list[dict]:
             if e.get("Terminal", "").lower() == "true":
                 cmd = "x-terminal-emulator -e " + cmd
             apps[app_id] = {"id": app_id, "name": e["Name"].strip()[:60], "command": cmd,
+                            "media": _media_kind(e),
                             "icon_path": find_icon(e.get("Icon", "").strip(), roots)}
     return sorted(apps.values(), key=lambda a: (a["name"].lower(), a["id"]))
 

@@ -11,12 +11,15 @@ import sys
 import threading
 import time
 
-from .config import DEFAULT_CONFIG, clip_label, ensure_config, load_config
-from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_SIZE, StreamDock,
+from .config import BANNERS, DEFAULT_CONFIG, WIDE, clip_label, ensure_config, load_config
+from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_COUNT, STRIP_SIZE, StreamDock,
                      StreamDockError, encode_image, find_devices)
-from . import apps, icons, render, stats
-from .render import render_tile
+from . import apps, icons, players, render, stats
+from .render import Banner, render_song, render_tile
 
+SONG_EVERY = 2.0      # seconds between looks at what is playing, on pages that show it
+FRAME = 0.1           # seconds between pictures of a scrolling banner
+ART_RETRY = 15.0      # seconds until a cover that could not be downloaded is tried again
 SHIFT_TIMEOUT = 5.0   # seconds an armed shift key waits for the next key
 _SESSION_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
@@ -27,9 +30,9 @@ def log(*a):
 
 
 @functools.lru_cache(maxsize=512)
-def _tile_jpeg(size, label, icon, icon_mtime, bg, fg, font, font_size) -> bytes:
+def _tile_jpeg(size, label, icon, icon_mtime, bg, fg, font, font_size, wrap=False) -> bytes:
     return encode_image(render_tile(size, label=label, icon=icon, bg=bg, fg=fg,
-                                    font=font, font_size=font_size), size)
+                                    font=font, font_size=font_size, wrap=wrap), size)
 
 
 def _mtime(path: str) -> float:
@@ -63,6 +66,16 @@ class Daemon:
         self.pending: tuple[str, int, float] | None = None  # (page, slot, deadline) of a tap
         #                                     that may still become a double tap
         self.shift_until = 0.0              # monotonic deadline while shift is armed
+        self.song: dict | None = None       # what is playing, see poll_song()
+        self.song_key = None
+        self.song_due, self.song_busy = 0.0, False
+        self.art_retry = 0.0                # when to try for the cover again, 0: no need
+        self.song_tiles: dict = {}          # JPEGs drawn for that song
+        self.banner: Banner | None = None   # a new song announced across a row of tiles
+        self.banner_at = self.banner_next = 0.0
+        self.banner_tiles: dict[int, bytes] = {}    # slot -> what it shows of the banner
+        self.banner_song = None             # announced last, so a pause does not repeat it
+        self.last_player = ""               # bus name of the player last controlled
         self.stop = False
 
     # ---- config ----------------------------------------------------------
@@ -78,8 +91,9 @@ class Daemon:
         if self.page not in cfg["pages"]:
             self.page = cfg["settings"]["default_page"]
         self.live_due.clear()
+        self.song_tiles.clear()
         self.apps = None                   # look again for newly installed applications
-        for cache in (_tile_jpeg, render._font, render._font_path, icons.glyph_image,
+        for cache in (_tile_jpeg, render._font, render._font_path, render.font_for, icons.glyph_image,
                       icons._family_file, icons._file_for, icons._preferred):
             cache.cache_clear()  # pick up fonts installed since the last load
         log(f"config loaded: {len(cfg['pages'])} page(s), showing '{self.page}'")
@@ -91,19 +105,39 @@ class Daemon:
             return p.get("keys", {}).get(str(slot), {})
         return p.get("strip", {}).get(str(slot - KEY_COUNT), {})
 
+    def song_view(self, slot: int) -> tuple[str, int, int] | None:
+        """(what to show, slot it is set on, which tile of it) while music plays."""
+        first = self.slot_cfg(self.page, KEY_COUNT).get("playing")
+        if slot >= KEY_COUNT and first in WIDE:
+            return first, KEY_COUNT, slot - KEY_COUNT
+        kind = self.slot_cfg(self.page, slot).get("playing")
+        return (kind, slot, 0) if kind else None
+
     def app(self, app_id: str) -> dict | None:
-        if self.apps is None:
+        return self.installed().get(app_id)
+
+    def installed(self) -> dict:
+        found = self.apps               # a reload may reset self.apps while we work
+        if found is None:
             try:
                 os.environ.setdefault("XDG_CURRENT_DESKTOP",
                                       self._env().get("XDG_CURRENT_DESKTOP", ""))
-                self.apps = {a["id"]: a for a in apps.list_apps()}
+                found = {a["id"]: a for a in apps.list_apps()}
             except Exception as e:
                 log(f"cannot list applications: {e}")
-                self.apps = {}
-        return self.apps.get(app_id)
+                found = {}
+            self.apps = found
+        return found
 
     # ---- drawing ---------------------------------------------------------
     def tile(self, slot: int) -> bytes:
+        if slot in self.banner_tiles:
+            return self.banner_tiles[slot]
+        if self.song and (view := self.song_view(slot)):
+            try:
+                return self.song_tile(*view)
+            except Exception as e:      # then the normal look will do
+                log(f"cannot draw the song on slot {slot}: {e}")
         c = self.slot_cfg(self.page, slot)
         d = self.cfg["settings"]
         icon, label = apps.decorate(c, self.app)
@@ -117,13 +151,24 @@ class Daemon:
         try:
             jpeg = _tile_jpeg(
                 size, label, icon, _mtime(icon), bg, fg, c.get("font", d.get("font", "")),
-                c.get("font_size", 0))
+                c.get("font_size", 0), stats.is_song(c.get("live")))
             if icons.fc_failures != failures:   # fontconfig hiccup: do not keep that tile
                 _tile_jpeg.cache_clear()
             return jpeg
         except Exception as e:  # a bad tile must never take the daemon down
             log(f"cannot render slot {slot} on page '{self.page}': {e}")
             return _tile_jpeg(size, "!", "", 0.0, "#400000", "#ffffff", "", 0)
+
+    def song_tile(self, kind: str, slot: int, part: int) -> bytes:
+        c, d = self.slot_cfg(self.page, slot), self.cfg["settings"]
+        size = KEY_SIZE if slot < KEY_COUNT else STRIP_SIZE
+        look = {"bg": c.get("bg", d.get("bg", "#000000")), "fg": c.get("fg", d.get("fg", "#ffffff")),
+                "font": c.get("font", d.get("font", ""))}
+        key = (kind, size, *look.values())
+        if key not in self.song_tiles:
+            self.song_tiles[key] = [encode_image(t, size) for t in render_song(
+                kind, self.song, size, STRIP_COUNT, **look)]
+        return self.song_tiles[key][part]
 
     def draw_slot(self, slot: int, force: bool = False) -> bool:
         jpeg = self.tile(slot)
@@ -194,6 +239,34 @@ class Daemon:
         if not self.use_scopes:
             log("systemd-run scopes unavailable; launched programs will stop with the service")
 
+    def _media(self, slot, value: str) -> None:
+        """Send play/pause, next, ... to a media player, chosen when the job runs."""
+        action, target = players.split(value)
+        ignore = self.cfg["settings"].get("ignore_messengers", True)
+
+        def job():
+            env = self._env()
+            try:
+                found = players.list_players(env)
+                p = players.choose(found, action, target, self.last_player, ignore,
+                                   self.installed().values() if target else ())
+                if p:
+                    log(f"key {slot}: {action} -> {p['name']}")
+                    players.send(p, action, env)
+                    self.last_player = p["bus"]
+                    return
+            except players.PlayerError as e:
+                log(f"key {slot}: {action} failed: {e}")
+                return
+            if target:
+                log(f"key {slot}: {target} is not running")
+            elif found:     # the media key could end up at a player we just ruled out
+                log(f"key {slot}: no running player can do {action}")
+            else:           # maybe a player that only knows the media keys
+                log(f"key {slot}: no player found, sending the media key")
+                self._xdotool("key", "--clearmodifiers", players.ACTIONS[action][1])
+        self.jobs.put(job)
+
     def _xdotool(self, *args: str, timeout: float = 5.0) -> None:
         def job():
             if not shutil.which("xdotool"):
@@ -256,12 +329,15 @@ class Daemon:
 
     def next_timer(self) -> float:
         """Seconds until a waiting single tap or the shift timeout is due (at most 0.5)."""
-        due = [t for t in (self.pending and self.pending[2], self.shift_until) if t]
+        due = [t for t in (self.pending and self.pending[2], self.shift_until,
+                             self.banner and self.banner_next) if t]
         return max(0.0, min(min(due) - time.monotonic(), 0.5)) if due else 0.5
 
     def run_timers(self) -> None:
         """Run a single tap whose double-tap window has passed; cancel a stale shift."""
         now = time.monotonic()
+        if self.banner and self.dock and now >= self.banner_next and self.events.empty():
+            self.banner_frame()
         # wait while events are queued: one may be the second tap, stamped in time
         if self.pending and now > self.pending[2] and self.events.empty():
             p_page, p_slot, _ = self.pending
@@ -291,6 +367,8 @@ class Daemon:
                 self._spawn(cmd)
         if "keys" in c:
             self._xdotool("key", "--clearmodifiers", *c["keys"].split())
+        if "media" in c:
+            self._media(slot, c["media"])
         if "text" in c:
             self._xdotool("type", "--clearmodifiers", "--delay", "4", "--", c["text"],
                           timeout=10 + len(c["text"]) * 0.05)
@@ -307,6 +385,7 @@ class Daemon:
             log(f"unknown page '{name}'")
             return
         self.page = name
+        self.stop_banner()
         self.live_due.clear()
         self.pending = None
         if self.dock:
@@ -328,19 +407,91 @@ class Daemon:
                              daemon=True).start()
 
     def _run_live(self, key, cmd: str, title: str = "", every: float = 10.0) -> None:
-        out = "?"
+        out, limits = "?", (12, 120) if stats.is_song(cmd) else ()
         try:
             if stats.is_stat(cmd):      # built-in value, no shell involved
-                out = clip_label(stats.read(cmd, title, max_age=every * 1.5 + 2))
+                out = clip_label(stats.read(cmd, title, max_age=every * 1.5 + 2), *limits)
                 return
             out = subprocess.run(cmd, shell=True, capture_output=True, text=True,
                                  errors="replace", timeout=10, env=self._env(),
                                  stdin=subprocess.DEVNULL).stdout[:4096]
-            out = clip_label(out.strip())
+            out = clip_label(out.strip(), *limits)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         finally:
             self.events.put(("live", key, out))
+
+    # ---- the song playing, for slots with `playing` set -------------------
+    def poll_song(self) -> None:
+        now = time.monotonic()
+        if not (self.cfg["settings"].get("song_banner")
+                or any(self.song_view(s) for s in range(SLOT_COUNT))):
+            self.song, self.song_key, self.song_due = None, None, 0.0
+            return
+        if self.song_busy or now < self.song_due:
+            return
+        self.song_due, self.song_busy = now + SONG_EVERY, True
+        known = self.song_key
+        if self.art_retry and now >= self.art_retry:
+            known, self.art_retry = None, now + ART_RETRY
+        threading.Thread(target=self._run_song, args=(known,), daemon=True).start()
+
+    def _run_song(self, known) -> None:
+        """Queue ("song", key, song) when it changed; an empty dict when nothing plays."""
+        key, song = known, None
+        try:
+            found = players.now_playing(paused=False)
+            key = found and (*found.values(), players.art_stamp(found["art_url"]))
+            if key != known:
+                song = {**found, "art": players.load_art(found["art_url"])} if found else {}
+        except players.PlayerError:
+            pass
+        except Exception as e:
+            log(f"cannot read the song playing: {e}")
+        finally:
+            self.events.put(("song", key, song))
+
+    # ---- banner: a new song across a row, once ---------------------------
+    def start_banner(self) -> None:
+        d, name = self.cfg["settings"], (self.song["artist"], self.song["title"])
+        if d.get("song_banner") not in BANNERS or name == self.banner_song or not self.dock:
+            return
+        self.banner_song = name
+        row = BANNERS.index(d["song_banner"])
+        slots = [row * 5 + i for i in range(5)]
+        slots.insert(0 if d.get("strip_side") == "left" else 5, KEY_COUNT + row)
+        try:
+            self.banner = Banner(self.song, [KEY_SIZE if s < KEY_COUNT else STRIP_SIZE for s in slots],
+                                 d.get("bg", "#000000"), d.get("fg", "#ffffff"), d.get("font", ""))
+        except (ValueError, OSError) as e:      # a colour or font that cannot be used
+            log(f"cannot draw the song banner: {e}")
+            self.stop_banner()
+            return
+        self.banner_at = time.monotonic()
+        self.banner_tiles = dict.fromkeys(slots, b"")
+        self.banner_frame()                     # device errors go to the main loop
+
+    def stop_banner(self) -> None:
+        self.banner, self.banner_tiles = None, {}
+
+    def banner_frame(self) -> None:
+        now = time.monotonic()
+        t = now - self.banner_at
+        if t >= self.banner.seconds:
+            self.stop_banner()
+            self.draw_page()            # the buttons come back
+            return
+        for slot, img in zip(self.banner_tiles, self.banner.frame(t)):
+            # small pictures: the dock can miss a press while it receives one
+            self.banner_tiles[slot] = encode_image(img, img.width, target=3000)
+        self.draw_page()
+        hold = self.banner.HOLD
+        if self.banner.moving(t):
+            self.banner_next = time.monotonic() + FRAME
+        elif t <= hold and self.banner.scroll:
+            self.banner_next = self.banner_at + hold + 0.01
+        else:
+            self.banner_next = self.banner_at + self.banner.seconds
 
     # ---- device ----------------------------------------------------------
     def connect(self) -> bool:
@@ -370,6 +521,7 @@ class Daemon:
 
     def drop(self) -> None:
         dock, self.dock = self.dock, None
+        self.stop_banner()
         self.pending, self.shift_until = None, 0.0
         if dock:
             dock.close(blank=False)
@@ -406,6 +558,7 @@ class Daemon:
     def step(self) -> None:
         if self.dock:
             self.poll_live()
+            self.poll_song()
             offset = time.time() - time.monotonic()
             if abs(offset - self.clock_offset) > 5:  # woke from suspend (or clock set)
                 log("clock jump detected, reinitialising the panel")
@@ -434,13 +587,32 @@ class Daemon:
         elif kind == "reload":
             if self.load_config() and self.dock:
                 self.pending, self.shift_until = None, 0.0
+                self.stop_banner()
                 self.reinit()
         elif kind == "key":
             if b and self.dock:          # b: when it was pressed, None for a release
+                covered = bool(self.banner)
+                self.stop_banner()          # the press works as usual, and ends the banner
                 self.press(a, b)
+                if covered and self.dock:
+                    self.draw_page()
         elif kind == "live":
             self.live_busy.discard(a)
             if self.live_text.get(a) != b:
                 self.live_text[a] = b
                 if self.dock and a[0] == self.page and self.draw_slot(a[1]):
                     self.dock.refresh()
+        elif kind == "song":
+            self.song_busy = False
+            if b is None:                # could not look, or nothing new
+                return
+            missing = bool(b) and not b["art"] and b.get("art_url", "").startswith("https:")
+            if missing and a == self.song_key:      # still no cover: leave the tiles alone
+                return
+            self.song_key, self.song = a, b or None
+            self.art_retry = time.monotonic() + ART_RETRY if missing else 0.0
+            self.song_tiles.clear()
+            if self.dock:
+                self.draw_page()
+            if self.song:
+                self.start_banner()

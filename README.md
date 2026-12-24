@@ -56,7 +56,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.3.0_all.deb
+sudo apt install ./streamdock_0.5.0_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you
@@ -123,10 +123,63 @@ script of yours), or one of the built-in values, which need no command:
 | `stat:net-down`, `stat:net-up` | network speed, all network cards; `stat:net-down:eth0` for one |
 | `stat:uptime` | time since boot |
 | `stat:battery` | battery charge, % |
+| `stat:song` | artist and title of the song playing; `stat:song:vlc` looks at one player only |
+| `stat:song-title`, `stat:song-artist`, `stat:song-album` | just that part |
 
 Built-in values show a short title over the number (`CPU` / `23%`); set `label` on the same
 key to use your own title. In the editor they are in the **Live text** list, next to the clock presets and
 **Custom command…**.
+
+Song names are wrapped over several lines, and `♪` is shown while nothing is playing.
+
+### While music plays
+
+Any key or display slot can switch to the song while music plays, and back to its normal look when
+the music stops or pauses. A slot can be a clock that turns into the CD cover, for example. Pick it
+under **While music plays** in the editor, or set `playing`:
+
+| `playing =` | Shows |
+|---|---|
+| `cover` | the CD cover (the song's name if there is none) |
+| `song`, `title`, `artist`, `album` | artist and title, or just that part |
+| `cover-song` | `strip.0` only: the cover on the first slot, artist and title on the other two |
+| `song-wide` | `strip.0` only: artist and title over all three slots |
+
+```toml
+[pages.main.strip.0]
+live = "date +%H:%M"
+playing = "cover-song"
+```
+
+**Announce a new song** (`song_banner = "top"`, `"middle"` or `"bottom"` under `[settings]`) shows
+artist and title across a whole row, small slot included, each time a new song starts. A line that is
+too long scrolls to its end once; then the buttons come back. The buttons keep working meanwhile, and
+any press ends the banner. If your small slots are on the left, use **Move strip to other side** in the
+editor (`strip_side = "left"`) so that the text runs in the right order.
+
+The cover comes from the player. Some, such as Spotify, give a web address, which is then
+downloaded. Messengers are always skipped here.
+
+### Media players
+
+**Play / Pause**, **Next track**, **Previous track** and **Stop playback** talk to the player
+directly (over MPRIS, which most Linux players support). In the editor, **Send to** picks which one:
+
+- **Automatic**: the player that is playing, or else the one used last.
+- **Media key**: the plain `XF86Audio…` key; the desktop decides which player gets it.
+- **One program**: every media player and web browser found on your computer is listed, running
+  or not, plus anything else running that can be controlled. The key then only ever controls that
+  program, and does nothing while it is not running. A few players need a plugin for this (mpv
+  needs `mpv-mpris`).
+
+Messengers such as Viber also register as players and can swallow the media keys. **Ignore
+messengers** (on by default) keeps Automatic away from them; it has no effect on the plain media key.
+
+```toml
+[pages.main.keys.7]
+icon = "builtin:next"
+media = "next"                      # or "next@Audacious"
+```
 
 ### Double tap and shift
 
@@ -144,20 +197,20 @@ long press. Instead each key can do up to three things:
 ```toml
 [pages.main.keys.6]
 icon = "builtin:play-pause"
-keys = "XF86AudioPlay"
+media = "play-pause"
 
 [pages.main.keys.6.double]          # double tap: next track
-keys = "XF86AudioNext"
+media = "next"
 
 [pages.main.keys.6.shifted]         # shift, then this key: previous track
-keys = "XF86AudioPrev"
+media = "previous"
 
 [pages.main.keys.12]
 label = "Shift"
 shift = true
 ```
 
-A `double` or `shifted` table takes the same actions as a key: `app`, `command`, `keys`, `text`,
+A `double` or `shifted` table takes the same actions as a key: `app`, `command`, `keys`, `media`, `text`,
 `page` and `brightness`. In the editor, pick **Tap**, **Double tap** or **Shift + tap** above the
 action fields; keys with extra actions are marked `2×` and `⇧` in the corner.
 

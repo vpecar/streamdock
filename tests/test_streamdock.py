@@ -12,8 +12,8 @@ import urllib.request
 
 from PIL import Image
 
-from streamdock import apps, config, daemon, device, gui, icons, stats
-from streamdock.render import render_tile
+from streamdock import apps, config, daemon, device, gui, icons, players, render, stats
+from streamdock.render import Banner, render_song, render_tile, wrap_tiles
 
 
 class DeviceIO(unittest.TestCase):
@@ -443,6 +443,7 @@ class DaemonLogic(unittest.TestCase):
         d, _ = self.make('[pages.a.keys.0]\nlive="stat:uptime"\nlabel="Since"\n'
                          '[pages.a.keys.1]\nlive="stat:nope"\n')
         d._env = lambda: self.fail("a stat must not start a shell")
+        d.poll_live = lambda: None      # its threads would queue events of their own
         for slot in (0, 1):
             c = d.slot_cfg("a", slot)
             d._run_live(("a", slot), c["live"], c.get("label", ""))
@@ -452,9 +453,309 @@ class DaemonLogic(unittest.TestCase):
         self.assertEqual(d.live_busy, set())
 
 
+def player(name, status="Stopped", can=True, messenger=False):
+    return {"bus": players.PREFIX + name.lower(), "short": name.lower(), "name": name, "desktop": "",
+            "status": status, "messenger": messenger,
+            "state": {"CanControl": True, "CanPlay": can, "CanPause": can,
+                      "CanGoNext": can, "CanGoPrevious": can}}
+
+
+class Players(unittest.TestCase):
+    def test_automatic_choice(self):
+        viber = player("ViberPC", can=False, messenger=True)
+        aud, vlc = player("Audacious", "Paused"), player("VLC", "Playing")
+        pick = lambda *a, **k: (players.choose(*a, **k) or {}).get("name")
+        self.assertEqual(pick([viber, aud, vlc], "next"), "VLC")
+        self.assertEqual(pick([viber, aud], "play-pause"), "Audacious")
+        self.assertIsNone(pick([viber], "play-pause"))
+        two = [player("A"), player("B")]
+        self.assertEqual(pick(two, "play-pause", last=two[1]["bus"]), "B")
+        voice = player("Telegram", "Playing", messenger=True)
+        self.assertEqual(pick([voice, aud], "play-pause"), "Audacious")
+        self.assertEqual(pick([voice, aud], "play-pause", ignore_messengers=False), "Telegram")
+        self.assertEqual(pick([voice, vlc], "next", target="telegram"), "Telegram")
+        self.assertIsNone(pick([vlc], "next", target="Audacious"))
+        slack = player("Chromium", "Playing", can=False, messenger=True)
+        browser = {**player("Chromium"), "bus": players.PREFIX + "chromium.instance2"}
+        self.assertIs(players.choose([slack, browser], "next", "Chromium"), browser)
+        self.assertIs(players.choose([slack], "next", "Chromium"), slack)
+
+    def test_installed_players(self):
+        app = lambda i, name, media: {"id": i + ".desktop", "name": name, "media": media}
+        installed = [app("firefox", "Firefox Web Browser", "browser"), app("gimp", "GIMP", ""),
+                     app("org.videolan.VLC", "VLC media player", "player"),
+                     app("chromium", "Chromium", "browser")]
+        fox = {**player("Mozilla Firefox"), "short": "firefox"}
+        vlc = {**player("VLC"), "bus": "x.vlc"}
+        viber = {**player("ViberPC", messenger=True), "short": "chromium"}
+        mpv = player("mpv")
+        seen = {o["name"]: (o["kind"], o["running"])
+                for o in players.overview([fox, viber, mpv], installed)}
+        self.assertEqual(seen, {
+            "Firefox Web Browser": ("browser", True), "VLC media player": ("player", False),
+            "Chromium": ("browser", False), "ViberPC": ("other", True), "mpv": ("other", True)})
+        for target, want in (("Firefox Web Browser", fox), ("VLC media player", vlc),
+                             ("vlc", vlc), ("Chromium", None), ("GIMP", None)):
+            self.assertIs(players.choose([fox, viber, vlc], "next", target,
+                                         installed=installed), want, target)
+
+    def test_program_ids(self):
+        self.assertEqual(players._ids("com.brave.Browser.desktop"), {"com.brave.browser"})
+        self.assertIn("chrome", players._ids("google-chrome.desktop"))
+        self.assertIn("vlc", players._ids("org.videolan.VLC"))
+
+    def test_media_kind(self):
+        for cats, want in (("AudioVideo;Audio;Player;", "player"), ("Network;WebBrowser;", "browser"),
+                           ("AudioVideo;AudioVideoEditing;", ""), ("Game;Player;", ""), ("Settings;WebBrowser;", ""), ("", "")):
+            self.assertEqual(apps._media_kind({"Categories": cats}), want)
+        self.assertEqual(apps._media_kind({"Categories": "WebBrowser;", "Name": "Tor Settings"}), "")
+
+    def test_messenger_names(self):
+        for names in (["ViberPC", "chromium"], ["Telegram Desktop"], ["Chromium", "slack"],
+                      ["org.telegram.desktop"], ["Discord"]):
+            self.assertTrue(players.is_messenger(*names), names)
+        for names in (["Audacious"], ["Mozilla Firefox"], ["io.elementary.music"], ["Spotify"]):
+            self.assertFalse(players.is_messenger(*names), names)
+
+    def test_config_values(self):
+        clean = lambda v: config.clean_slot({"media": v}).get("media")
+        for ok in ("next", "play-pause@Audacious", "stop@Some Player"):
+            self.assertEqual(clean(ok), ok)
+        for bad in ("", "eject", "next@", "Next", 3):
+            self.assertIsNone(clean(bad), bad)
+        c = config.clean_config({"settings": {"ignore_messengers": False}, "pages": {
+            "m": {"keys": {"0": {"double": {"media": "next@VLC"}}}}}})
+        self.assertEqual(config.clean_config(tomllib.loads(config.to_toml(c))), c)
+        self.assertNotIn("ignore_messengers", config.clean_config(
+            {"settings": {"ignore_messengers": "no"}})["settings"])
+
+    def test_daemon_sends_or_falls_back(self):
+        d = daemon.Daemon("/nonexistent")
+        calls = []
+        d._env = lambda: {}
+        d._xdotool = lambda *a, **k: calls.append(a[-1])
+        real = players.list_players, players.send
+        self.addCleanup(lambda: (setattr(players, "list_players", real[0]),
+                                 setattr(players, "send", real[1])))
+        players.send = lambda p, action, env=None: calls.append((p["name"], action))
+        def press(value, *running):
+            players.list_players = lambda env=None: list(running)
+            calls.clear()
+            d._media(0, value)
+            d.jobs.get_nowait()()
+            return list(calls)
+        self.assertEqual(press("next", player("Audacious")), [("Audacious", "next")])
+        self.assertEqual(press("next"), ["XF86AudioNext"])
+        self.assertEqual(press("next", player("ViberPC", can=False, messenger=True)), [])
+        self.assertEqual(press("next@VLC"), [])
+
+
+class Songs(unittest.TestCase):
+    def setUp(self):
+        self.running = []
+        old = players.list_players, players._last_playing
+        players.list_players = lambda env=None: self.running
+        def restore():
+            players.list_players, players._last_playing = old
+            players._song_cache = (-10.0, [])
+        self.addCleanup(restore)
+
+    def read(self, spec, *running, title=""):
+        self.running, players._song_cache = list(running), (-10.0, [])
+        return stats.read(spec, title)
+
+    def song(self, name, status, messenger=False, **meta):
+        p = player(name, status, messenger=messenger)
+        p["state"]["Metadata"] = {"xesam:" + k: {"type": "s", "data": v} for k, v in meta.items()}
+        return p
+
+    def test_song(self):
+        a = self.song("Audacious", "Paused", title="Stuck", artist=["Caro", "Emerald"], album="X")
+        v = self.song("VLC", "Playing", url="file:///m/My%20Tune.mp3")
+        voice = self.song("Telegram", "Playing", True, title="Voice message")
+        self.assertEqual(self.read("stat:song", a), "Caro, Emerald\nStuck")
+        self.assertEqual(self.read("stat:song-album", a), "X")
+        self.assertEqual(self.read("stat:song", a, title="Now"), "Now\nCaro, Emerald\nStuck")
+        self.assertEqual(self.read("stat:song", a, v, voice), "My Tune")
+        self.assertEqual(self.read("stat:song-title:audacious", a, v), "Stuck")
+        self.assertEqual(self.read("stat:song", voice), "\u266a")
+        self.assertEqual(self.read("stat:song", self.song("VLC", "Stopped", title="Old")), "\u266a")
+        odd = player("Odd", "Playing"); odd["state"]["Metadata"] = ["junk"]
+        self.assertEqual(self.read("stat:song", odd), "\u266a")
+
+    def test_wrapping(self):
+        for text in ("Love", "Caro Emerald\nStuck", "Deleted Scenes From The Cutting Room Floor " * 2,
+                     "Donaudampfschifffahrtsgesellschaft", "x" * 120, "w " * 60, ""):
+            for count in (1, 2, 3):
+                tiles, size = wrap_tiles(text, count, 72, 72)
+                self.assertEqual(len(tiles), count)
+                got = "".join("".join(tiles).split())
+                if count > 1 or len(text) < 60:
+                    self.assertEqual(got, "".join(text.split()), text)
+                self.assertTrue(9 <= size <= 24)
+        tiles, _ = wrap_tiles("word " * 500, 3, 72, 72)
+        self.assertTrue(tiles[-1].endswith("\u2026"))
+        for ch in "ilW.":                                # cut, but still filling the tile
+            self.assertGreaterEqual(wrap_tiles(ch * 400, 1, 77, 77)[0][0].count("\n"), 4)
+        self.assertEqual(wrap_tiles("Love", 3, 72, 72)[0], ["", "Love", ""])
+
+    def test_song_tiles(self):
+        song = {"title": "T", "artist": "A", "album": "", "art": Image.new("RGB", (300, 200), "red")}
+        for kind, n in (("cover", 1), ("song", 1), ("album", 1), ("cover-song", 3), ("song-wide", 3)):
+            for art in (song["art"], None):
+                tiles = render_song(kind, {**song, "art": art}, 80)
+                self.assertEqual([t.size for t in tiles], [(80, 80)] * n, kind)
+        self.assertEqual(render_song("cover", song, 80)[0].getpixel((0, 0)), (255, 0, 0))
+
+    def test_long_titles_and_other_scripts(self):
+        a = self.song("A", "Playing", title="x " * 5000)
+        self.read("stat:song", a)
+        self.assertLessEqual(len(players.now_playing()["title"]), 200)
+        self.assertEqual(render.font_for("plain", "Some Font"), "Some Font")
+        for text in ("\u591c\u306b\u99c6\u3051\u308b", "\u0639\u0645\u0631\u0648", "\u0110or\u0111e"):
+            render_song("song", {"title": text, "artist": "", "album": "", "art": None}, 80)
+            Banner({"artist": text, "title": text}, [85] * 5 + [80]).frame(0)
+
+    def test_cover_retry_and_write_error(self):
+        d = daemon.Daemon("/nonexistent")
+        d.cfg = {"settings": {"song_banner": "top", "default_page": "a"}, "pages": {"a": {}}}
+        d.page, d.dock = "a", FakeDock()
+        old = players.load_art
+        self.addCleanup(setattr, players, "load_art", old)
+        tries = []
+        players.load_art = lambda url: tries.append(url)
+        a = self.song("Audacious", "Playing", title="T")
+        a["state"]["Metadata"]["mpris:artUrl"] = {"type": "s", "data": "https://example.invalid/c"}
+        def poll():
+            self.running, players._song_cache, d.song_due = [a], (-10.0, []), 0.0
+            d.poll_song()
+            d.handle(*d.events.get(timeout=5))
+        poll(); poll()
+        self.assertEqual(len(tries), 1)
+        d.art_retry = time.monotonic() - 1
+        poll(); poll()
+        self.assertEqual(len(tries), 2)
+        players.load_art = lambda url: Image.new("RGB", (9, 9))
+        d.art_retry = time.monotonic() - 1
+        poll()
+        self.assertTrue(d.song["art"])
+        self.assertEqual(d.art_retry, 0.0)
+        def broken(*a, **k):
+            raise OSError(110, "timeout")
+        d.dock.set_image_jpeg, d.banner_song = broken, None
+        d.stop_banner(); d.sent.clear()                 # nothing of it on the dock yet
+        with self.assertRaises(OSError):                # so that the main loop reconnects
+            d.start_banner()
+
+    def test_banner_frames(self):
+        sizes = [85] * 5 + [80]
+        short = Banner({"artist": "Caro Emerald", "title": "Stuck"}, sizes)
+        self.assertEqual((short.scroll, short.seconds), (0, Banner.STILL))
+        self.assertEqual([i.size for i in short.frame(0)], [(s, s) for s in sizes])
+        long = Banner({"artist": "A", "title": "very long title " * 8}, sizes)
+        self.assertGreater(long.scroll, 1)
+        self.assertLessEqual(long.scroll, Banner.MAX_SCROLL)
+        same = lambda a, b: all(x.tobytes() == y.tobytes() for x, y in zip(a, b))
+        self.assertFalse(same(long.frame(0), long.frame(long.HOLD + long.scroll / 2)))
+        self.assertTrue(same(long.frame(long.HOLD + long.scroll), long.frame(long.seconds + 9)))
+        Banner({"artist": "", "title": "x"}, sizes).frame(1)
+
+    def test_banner_on_the_dock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.toml")
+            with open(path, "w") as f:
+                f.write('[settings]\nsong_banner = "bottom"\n[pages.a.keys.11]\nlabel = "play"\n'
+                        'command = "x"\n[pages.b.keys.0]\nlabel = "b"\n')
+            d = daemon.Daemon(path)
+            self.assertTrue(d.load_config())
+        self.assertEqual(d.cfg["settings"]["song_banner"], "bottom")
+        ran = []
+        d._spawn = ran.append
+        d.dock = FakeDock()
+        d.draw_page(force=True)
+        normal, row = dict(d.sent), {10, 11, 12, 13, 14, 17}
+        changed = lambda: {s for s in normal if d.sent[s] != normal[s]}
+        song = lambda title: d.handle("song", (title,), {
+            "title": title, "artist": "A", "album": "", "art": None})
+        song("one")
+        self.assertLessEqual(changed(), row)
+        self.assertTrue(d.banner and changed())
+        d.draw_slot(11)                                 # a live value does not break it
+        self.assertEqual(d.sent[11], d.banner_tiles[11])
+        d.handle("key", 11, time.monotonic())           # the press runs and ends it
+        self.assertEqual((ran, d.banner, changed()), (["x"], None, set()))
+        d.handle("song", None, {}); song("one")         # paused and resumed: not again
+        self.assertIsNone(d.banner)
+        song("two " * 60)
+        d.banner_at -= d.banner.HOLD + 1; d.banner_next = 0
+        d.run_timers()
+        self.assertLessEqual(d.next_timer(), daemon.FRAME)
+        d.banner_at -= 100; d.banner_next = 0
+        d.run_timers()
+        self.assertEqual((d.banner, changed()), (None, set()))
+        song("three")
+        d.switch_page("b")
+        self.assertIsNone(d.banner)
+        d.drop()
+
+    def test_cover_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a b.png")
+            Image.new("RGB", (20, 20), "red").save(path)
+            url = "file://" + path.replace(" ", "%20")
+            self.assertEqual(players.load_art(url).size, (20, 20))
+            self.assertEqual(len(players.art_stamp(url)), 3)
+        for bad in (url, "", "http://localhost/x.png", "file:///etc/hostname", "data:x"):
+            self.assertIsNone(players.load_art(bad), bad)
+
+    def test_dock_while_music_plays(self):
+        text = """[pages.a.strip.0]
+label = "clock"
+playing = "cover-song"
+[pages.a.strip.1]
+label = "date"
+playing = "song-wide"
+[pages.a.keys.3]
+playing = "bogus"
+[pages.b.keys.0]
+label = "x"
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "c.toml")
+            with open(path, "w") as f:
+                f.write(text)
+            d = daemon.Daemon(path)
+            self.assertTrue(d.load_config())
+        self.assertEqual(d.slot_cfg("a", 16)["playing"], "song")    # only strip.0 is wide
+        self.assertEqual(d.slot_cfg("a", 3), {})
+        self.assertEqual(config.clean_config(tomllib.loads(config.to_toml(d.cfg))), d.cfg)
+        d.dock = FakeDock()
+        d.draw_page(force=True)
+        normal = dict(d.sent)
+
+        def look(*running):
+            self.running, players._song_cache, d.song_due = list(running), (-10.0, []), 0.0
+            d.dock.images.clear()
+            d.poll_song()
+            d.handle(*d.events.get(timeout=5))
+            return d.dock.images[:]
+        a = self.song("Audacious", "Playing", title="Stuck", artist="Caro Emerald")
+        self.assertEqual(look(), [])
+        self.assertEqual(look(a), [15, 16])             # artist, title; S2 stays empty
+        self.assertEqual(look(a), [])                   # same song: nothing to send
+        a["status"] = "Paused"
+        self.assertEqual(look(a), [15, 16])
+        self.assertEqual(d.sent, normal)                # back to the clock
+        d.switch_page("b")
+        d.poll_song()                                   # this page does not show songs
+        self.assertFalse(d.song_busy)
+
+
 class Stats(unittest.TestCase):
     def test_every_stat_reads(self):
         for name, (title, _, every) in stats.STATS.items():
+            if name.startswith("song"):
+                continue        # see Songs
             out = stats.read("stat:" + name)
             self.assertTrue(out.startswith(title + "\n"), out)
             self.assertLessEqual(len(out.split("\n")), 2)

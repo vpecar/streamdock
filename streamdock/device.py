@@ -73,7 +73,7 @@ def find_devices() -> list[str]:
     return found
 
 
-def encode_image(img, size: int = KEY_SIZE) -> bytes:
+def encode_image(img, size: int = KEY_SIZE, target: int = 0) -> bytes:
     """PIL image -> JPEG bytes in the orientation/format the panel expects."""
     from PIL import Image
 
@@ -88,7 +88,7 @@ def encode_image(img, size: int = KEY_SIZE) -> bytes:
         img.save(buf, "JPEG", quality=quality, subsampling=2,
                  progressive=False, optimize=False)
         data = buf.getvalue()
-        if len(data) <= JPEG_TARGET:
+        if len(data) <= (target or JPEG_TARGET):
             return data
     if len(data) > JPEG_MAX:
         raise StreamDockError("image does not compress below the device limit")

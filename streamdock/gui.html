@@ -21,6 +21,8 @@ h1 { font-size: 16px; margin: 0; font-weight: 600; }
 .donate { color: #ff9db0; text-decoration: none; border: 1px solid #5a3040; border-radius: 16px;
   padding: 4px 12px; font-size: 13px; white-space: nowrap; }
 .donate:hover { border-color: #ff9db0; background: rgba(255,157,176,.08); }
+.youtube { color: #ff8a80; border-color: #5e2f2c; }
+.youtube:hover { border-color: #ff8a80; background: rgba(255,138,128,.08); }
 .ver { color: var(--dim); font-size: 12px; }
 .path { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
 .spacer { flex: 1; }
@@ -59,7 +61,7 @@ main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; flex-wr
 .slot .num { position: absolute; left: 4px; top: 2px; font-size: 10px; color: rgba(255,255,255,.55);
   text-shadow: 0 0 3px #000; }
 .hint { color: var(--dim); font-size: 12px; margin-top: 10px; max-width: 560px; }
-.global { margin-top: 18px; display: flex; gap: 18px; flex-wrap: wrap; align-items: end; }
+.global { max-width: 675px; margin-top: 18px; display: flex; gap: 18px; flex-wrap: wrap; align-items: end; }
 .editor { flex: 1 1 340px; max-width: 460px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 12px; padding: 16px 18px; }
 .editor h2 { font-size: 15px; margin: 0 0 4px; }
@@ -94,6 +96,15 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
 .rec { border-color: var(--danger) !important; color: var(--danger); }
 .slot .badge { position: absolute; right: 4px; top: 2px; font-size: 10px; color: rgba(255,255,255,.75);
   text-shadow: 0 0 3px #000; }
+.switch { display: flex !important; align-items: center; gap: 8px; margin-top: 8px; cursor: pointer; }
+.switch input { appearance: none; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border-radius: 10px;
+  background: var(--line); border: 0; position: relative; cursor: pointer; transition: background .15s; }
+.switch input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--text); transition: transform .15s; }
+.switch input:checked { background: var(--accent); }
+.switch input:checked::after { transform: translateX(14px); }
+#playimg { margin-top: 8px; border-radius: 6px; }
+#playimg[hidden] { display: none; }
 .gtabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
 .gtabs button { border-radius: 14px; padding: 3px 12px; font-size: 13px; }
 .gtabs button.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
@@ -108,6 +119,8 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
   <span class="spacer"></span>
   <a class="donate" href="https://paypal.me/mtstech" target="_blank" rel="noopener noreferrer"
      title="Support the project with a donation (opens PayPal)">♥ Donate</a>
+  <a class="donate youtube" href="https://www.youtube.com/channel/UC7OwfjgVADe5s5f9f8P-0zA" target="_blank"
+     rel="noopener noreferrer" title="Visit my YouTube channel">▶ YouTube</a>
   <span id="status" role="status"></span>
   <button id="revert">Revert</button>
   <button id="save" class="primary" disabled>Save</button>
@@ -139,6 +152,11 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
       <div><label for="dtap">Double-tap window</label>
         <div class="row"><input type="number" id="dtap" min="100" max="1000" step="50" placeholder="300" style="width:84px"
           title="How long a key with a double-tap action waits for the second tap"><span class="note">ms</span></div></div>
+      <div><label for="banner">Announce a new song</label><select id="banner"
+          title="Shows artist and title across a row of buttons once, then the buttons come back">
+          <option value="">Off</option><option value="top">Across the top row</option>
+          <option value="middle">Across the middle row</option>
+          <option value="bottom">Across the bottom row</option></select></div>
       <div><button class="small" id="flip" title="Match where the small slots are on your dock">Move strip to other side</button></div>
     </div>
   </section>
@@ -172,6 +190,19 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
       <input type="text" class="mono" id="live" data-f="live" style="margin-top:6px" hidden
         placeholder="date +%H:%M  or  stat:disk:/home" aria-label="Live text command">
       <div class="note" id="livenote"></div></div>
+    <div class="f"><label for="playing">While music plays, show instead</label>
+      <select id="playing" data-f="playing">
+        <option value="">Nothing else (always as set up above)</option>
+        <option value="cover">CD cover</option>
+        <option value="song">Artist and title</option>
+        <option value="title">Title</option>
+        <option value="artist">Artist</option>
+        <option value="album">Album</option>
+        <optgroup label="On all three small slots">
+          <option value="cover-song">CD cover, artist and title</option>
+          <option value="song-wide">Artist and title</option></optgroup></select>
+      <img id="playimg" alt="How it looks while music plays" hidden>
+      <div class="note" id="playnote"></div></div>
 
     <div id="actions">
       <h3>When pressed</h3>
@@ -190,6 +221,11 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
         <div class="row"><input type="text" class="mono" id="keys_" data-f="keys" placeholder="ctrl+alt+t">
           <button class="small" id="record">Record</button></div>
         <div class="note">Several shortcuts separated by spaces are sent one after another.</div></div>
+      <div class="f" data-for="media custom">
+        <div id="mediaactrow"><label for="mediaact">Media control</label><select id="mediaact"></select></div>
+        <div id="mediatorow"><label for="mediato">Send to</label><select id="mediato"></select>
+          <label class="switch"><input type="checkbox" role="switch" id="nomsg"> Ignore messengers</label>
+          <div class="note">Automatic skips Viber, Telegram, Discord and similar apps. Applies to all keys.</div></div></div>
       <div class="f" data-for="text custom"><label for="text">Text to type</label>
         <input type="text" id="text" data-f="text"></div>
       <div class="f" data-for="page custom"><label for="page">Page</label>
@@ -225,6 +261,7 @@ const modes = new Map();     // action chosen in the dropdown for a key that is 
 let recording = null;   // {page, slot, gesture} while the combo recorder is armed
 let gesture = "";        // which press of the key the action fields edit: "", "double", "shifted"
 const GESTURES = ["double", "shifted"];
+const WIDE = {"cover-song": "cover", "song-wide": "song"};   // only S0 can fill all three slots
 
 history.replaceState(null, "", "/");  // keep the token out of the address bar and history
 
@@ -251,6 +288,7 @@ function setSlot(slot, val, p = page) {
   const pg = cfg.pages.get(p), k = kindOf(slot);
   if (!pg) return;
   pg[k] = pg[k] || {};
+  if (val && WIDE[val.playing] && slot !== KEYS) val = {...val, playing: WIDE[val.playing]};
   if (val && Object.keys(val).length) pg[k][idxOf(slot)] = val; else delete pg[k][idxOf(slot)];
 }
 function eachKey(fn) {   // every key and copied key, and the actions of its double tap / shift + tap
@@ -486,6 +524,7 @@ function select(slot) {
   $("etitle").textContent = (strip ? `Display slot ${slot - KEYS} · ${page}` : `Key ${slot} · ${page}`)
     + (picked.size > 1 ? ` (${picked.size} selected; editing this one)` : "");
   $("actions").hidden = strip;
+  showPlaying();
   const pg = $("page"); pg.textContent = ""; pg.append(new Option("—", ""));
   for (const name of pageNames()) pg.append(new Option(name, name));
   if (k.shift || strip) gesture = "";
@@ -520,12 +559,12 @@ document.querySelectorAll("#gtabs button").forEach(b => b.onclick = () => {
 });
 
 // ---- actions ----
-const ACTION_FIELDS = ["app", "command", "keys", "text", "page", "brightness"];
+const ACTION_FIELDS = ["app", "command", "keys", "media", "text", "page", "brightness"];
 const PRESETS = [
-  ["play", "Play / Pause", "Media", {keys: "XF86AudioPlay"}, "play-pause"],
-  ["next", "Next track", "Media", {keys: "XF86AudioNext"}, "next"],
-  ["prev", "Previous track", "Media", {keys: "XF86AudioPrev"}, "previous"],
-  ["stopm", "Stop playback", "Media", {keys: "XF86AudioStop"}, "stop"],
+  ["play", "Play / Pause", "Media", {media: "play-pause"}, "play-pause", "XF86AudioPlay"],
+  ["next", "Next track", "Media", {media: "next"}, "next", "XF86AudioNext"],
+  ["prev", "Previous track", "Media", {media: "previous"}, "previous", "XF86AudioPrev"],
+  ["stopm", "Stop playback", "Media", {media: "stop"}, "stop", "XF86AudioStop"],
   ["volup", "Volume up", "Volume", {keys: "XF86AudioRaiseVolume"}, "volume-up"],
   ["voldown", "Volume down", "Volume", {keys: "XF86AudioLowerVolume"}, "volume-down"],
   ["mute", "Mute", "Volume", {keys: "XF86AudioMute"}, "mute"],
@@ -538,7 +577,8 @@ const PRESETS = [
   ["lock", "Lock screen", "System", {command: "loginctl lock-session"}, "lock"],
   ["brup", "Dock brightness up", "Stream Dock", {brightness: "+20"}, "sun"],
   ["brdown", "Dock brightness down", "Stream Dock", {brightness: "-20"}, "moon"],
-].map(([id, label, group, fields, icon]) => ({id, label, group, fields, icon}));
+].map(([id, label, group, fields, icon, key]) => ({id, label, group, fields, icon, key}));
+const MEDIA = PRESETS.filter(p => p.fields.media);   // key: the media key that does the same
 const ACTIONS = [
   {id: "none", label: "Nothing", group: ""},
   {id: "app", label: "Open application", group: "Launch"},
@@ -578,13 +618,90 @@ function forgetModesOn(p, slot) {
   liveCustom.delete(p + "\n" + slot);
 }
 function forgetModes(slot) { forgetModesOn(page, slot); }
+// ---- media players ----
+const MEDIA_KEY = "\u0000key";   // "Send to" choice: the plain media key
+let players = [], playersAt = 0;
+function mediaOf(v) {            // "next@Audacious" -> ["next", "Audacious"]
+  const i = (v || "").indexOf("@");
+  return i < 0 ? [v || "", ""] : [v.slice(0, i), v.slice(i + 1)];
+}
+function mediaTarget(k) { return k.media ? mediaOf(k.media)[1] : k.keys ? MEDIA_KEY : ""; }
+function mediaFields(preset, target) {
+  return target === MEDIA_KEY ? {keys: preset.key}
+    : {media: preset.fields.media + (target ? "@" + target : "")};
+}
+const findPlayer = target => players.find(p => p.name === target)
+  || players.find(p => p.aliases.includes(target.toLowerCase()));   // hand-written: "vlc"
+function targetNote(target) {
+  const p = findPlayer(target);
+  if (p && !p.running) return `Only controls ${p.name}. ` + (p.kind === "browser"
+    ? "A browser can be controlled once something has played in it."
+    : "It is not running now; the key does nothing until it is.");
+  if (!p && playersAt) return `No program called "${target}" was found; the key does nothing until it is running.`;
+  return `Controls ${p ? p.name : target} directly, also when another player is playing.`;
+}
+function showMedia(k, mode) {
+  const custom = mode === "custom", preset = MEDIA.find(p => p.id === mode);
+  if (!custom && !preset) return;
+  $("mediaactrow").hidden = !custom;
+  $("mediaact").value = mediaOf(k.media)[0];
+  $("mediatorow").hidden = custom && !k.media;
+  const to = $("mediato"), target = custom ? mediaOf(k.media)[1] : mediaTarget(k);
+  const skip = cfg.settings.ignore_messengers !== false;
+  $("nomsg").checked = skip;
+  to.textContent = "";
+  to.append(new Option("Automatic (the player that is playing)", ""));
+  if (preset) to.append(new Option(`Media key ${preset.key} (the desktop picks the player)`, MEDIA_KEY));
+  for (const [kind, title] of [["player", "Media players"], ["browser", "Web browsers"], ["other", "Also running"]]) {
+    const list = players.filter(p => p.kind === kind && !(skip && p.messenger));
+    if (!list.length) continue;
+    const g = document.createElement("optgroup"); g.label = title;
+    for (const p of list) g.append(new Option(p.name + (p.running && kind !== "other" ? " (running)" : ""), p.name));
+    to.append(g);
+  }
+  const p = findPlayer(target);
+  setSelect(to, p ? p.name : target, p || !playersAt ? "" : " (not found)");
+  loadPlayers();
+}
+async function loadPlayers() {   // players come and go: ask again when the list is shown
+  if (Date.now() - playersAt < 3000) return;
+  playersAt = Date.now();
+  try {
+    const now = (await api("/api/players")).players;
+    if (JSON.stringify(now) === JSON.stringify(players)) return;
+    players = now;
+    if (cfg && !$("mediato").closest("[data-for]").hidden) showAction(getSlot(sel));
+  } catch (e) { status(e.message, "err"); }
+}
+window.addEventListener("focus", () => {
+  if (cfg && !$("mediato").closest("[data-for]").hidden) loadPlayers();
+});
+$("mediaact").append(new Option("—", ""), ...MEDIA.map(p => new Option(p.label, p.fields.media)));
+$("mediaact").onchange = e => {   // only shown for "Several actions at once"
+  const target = mediaOf(actOf(getSlot(sel)).media)[1];
+  edit("media", e.target.value && e.target.value + (target ? "@" + target : ""));
+  showAction(getSlot(sel));
+};
+$("mediato").onchange = e => {
+  const preset = MEDIA.find(p => p.id === $("action").value), target = e.target.value;
+  if (preset) {
+    const f = mediaFields(preset, target);
+    edit("media", f.media || ""); edit("keys", f.keys || "");
+  } else edit("media", mediaOf(actOf(getSlot(sel)).media)[0] + (target ? "@" + target : ""));
+  select(sel);
+};
+$("nomsg").onchange = e => {
+  if (e.target.checked) delete cfg.settings.ignore_messengers; else cfg.settings.ignore_messengers = false;
+  touch(); showAction(getSlot(sel));
+};
 function detect(k) {
   if (k.shift) return "shift";
   const set = ACTION_FIELDS.filter(f => k[f] != null && k[f] !== "");
   if (!set.length) return "none";
   if (set.length > 1) return "custom";
   const f = set[0], v = k[f];
-  const preset = PRESETS.find(p => p.fields[f] === v);
+  const preset = f === "media" ? MEDIA.find(p => p.fields.media === mediaOf(v)[0])
+    : PRESETS.find(p => p.fields[f] === v || (f === "keys" && p.key === v));
   if (preset) return preset.id;
   if (f === "command") {
     if (Array.isArray(v)) return "command";
@@ -595,7 +712,7 @@ function detect(k) {
 function fieldOf(mode) {   // the config field an action is stored in
   const preset = PRESETS.find(p => p.id === mode);
   if (preset) return Object.keys(preset.fields)[0];
-  return {app: "app", url: "command", command: "command", keys: "keys", text: "text",
+  return {app: "app", url: "command", command: "command", keys: "keys", media: "media", text: "text",
           page: "page", bright: "brightness"}[mode];
 }
 function showAction(key) {
@@ -604,15 +721,17 @@ function showAction(key) {
   const k = actOf(key);
   const found = detect(k), had = modes.get(mkey());
   const isPreset = PRESETS.some(p => p.id === had);
+  const stored = ACTION_FIELDS.find(f => k[f] != null && k[f] !== "");   // a media preset can be a key too
   const keep = had && found !== "shift" && had !== "shift" && (isPreset ? found === had
     : had === "custom" || found === "none"
-      || (fieldOf(had) === fieldOf(found) && (had !== "url" || parseUrl(k.command) != null)));
+      || (fieldOf(had) === stored && (had !== "url" || parseUrl(k.command) != null)));
   const mode = keep ? had : found;
   modes.set(mkey(), mode);
   $("action").value = mode;
   $("action").querySelector('option[value="shift"]').hidden = !!gesture;
   document.querySelectorAll("[data-for]").forEach(el =>
-    el.hidden = !el.dataset.for.split(" ").includes(mode));
+    el.hidden = !el.dataset.for.split(" ").includes(MEDIA.some(p => p.id === mode) ? "media" : mode));
+  showMedia(k, mode);
   $("url").value = parseUrl(k.command) ?? "";
   const app = $("app"); app.textContent = "";
   app.append(new Option(apps.length ? "Choose an application…" : "Loading applications…", ""));
@@ -620,7 +739,10 @@ function showAction(key) {
   setSelect(app, k.app || "", apps.length ? " (not installed)" : "");
   const preset = PRESETS.find(p => p.id === mode);
   $("actnote").textContent = preset
-    ? (preset.fields.keys ? `Sends the ${preset.fields.keys} key.`
+    ? (preset.key ? (k.keys ? `Sends the ${preset.key} key; the desktop decides which player gets it.`
+         : mediaOf(k.media)[1] ? targetNote(mediaOf(k.media)[1])
+         : "Controls the player that is playing, or else the one used last.")
+       : preset.fields.keys ? `Sends the ${preset.fields.keys} key.`
        : preset.fields.command ? `Runs: ${preset.fields.command}` : "")
     : mode === "shift" ? "Press this key, then another key, to run that key's Shift + tap action (or its tap action if it has none). The key lights up while shift is on and turns off after 5 seconds."
     : gesture === "double" && mode !== "none" ? `A single tap on this key now waits ${cfg.settings.double_tap_ms || 300} ms to see whether a second tap follows.`
@@ -629,7 +751,7 @@ function showAction(key) {
     : mode === "app" && gesture ? "The key keeps the look of its tap action; this application opens on " + (gesture === "double" ? "a double tap." : "shift + tap.")
     : mode === "app" ? (key.icon ? "This key uses the icon you chose. Remove it (×) to show the application's own icon."
                                : "The key shows the application's icon unless you choose a different one.")
-    : mode === "custom" ? "Everything filled in runs on one press: application, command, shortcut, text, brightness, then the page switch."
+    : mode === "custom" ? "Everything filled in runs on one press: application, command, shortcut, media control, text, brightness, then the page switch."
     : "";
 }
 // shift works within a page: the next key press uses it up, so it never reaches another page
@@ -639,6 +761,7 @@ $("action").onchange = e => {
   const k = gesture ? {...actOf(key)} : key;
   const preset = PRESETS.find(p => p.id === mode);
   const before = PRESETS.find(p => p.id === detect(k));
+  const target = before?.key ? mediaTarget(k) : "";   // next -> previous keeps the player
   if (!gesture && before && k.icon === "builtin:" + before.icon) delete k.icon;   // icon we added ourselves
   if (mode === "shift") {
     if ((key.double || key.shifted) && !confirm("A shift key only switches shift on. Remove this key's double-tap and shift + tap actions?")) {
@@ -654,7 +777,7 @@ $("action").onchange = e => {
     for (const f of ACTION_FIELDS) if (f !== stay) delete k[f];
   }
   if (preset) {
-    Object.assign(k, preset.fields);
+    Object.assign(k, preset.key ? mediaFields(preset, target) : preset.fields);
     if (!gesture && !k.icon && !k.label) k.icon = "builtin:" + preset.icon;
   }
   if (gesture) {
@@ -786,7 +909,9 @@ const livePresets = () => [...LIVE_CLOCK, ...liveStats];
 function fillLivePresets() {
   const el = $("livepreset"); el.textContent = "";
   el.append(new Option("Off", ""));
-  for (const [title, list] of [["Clock", LIVE_CLOCK], ["System", liveStats]]) {
+  for (const [title, list] of [["Clock", LIVE_CLOCK],
+      ["Music", liveStats.filter(s => s.id.startsWith("stat:song"))],
+      ["System", liveStats.filter(s => !s.id.startsWith("stat:song"))]]) {
     if (!list.length) continue;
     const g = document.createElement("optgroup"); g.label = title;
     for (const s of list) g.append(new Option(s.name, s.id));
@@ -803,7 +928,8 @@ function showLive(k) {
   $("live").hidden = mode !== "custom";
   $("interval").hidden = mode === "";
   $("livenote").textContent = mode === "custom"
-    ? "A shell command whose output is shown, or a built-in value with an option: stat:disk:/home, stat:temp:nvme, stat:net-down:eth0."
+    ? "A shell command whose output is shown, or a built-in value with an option: stat:disk:/home, stat:temp:nvme, stat:net-down:eth0, stat:song:vlc."
+    : live.startsWith("stat:song") ? "Shows ♪ while nothing is playing. A label typed above is shown over the song."
     : live.startsWith("stat:") ? "Shown under a short title; type a label above to use your own title." : "";
 }
 $("livepreset").onchange = e => {
@@ -816,6 +942,28 @@ $("livepreset").onchange = e => {
   if (mode === "custom") $("live").focus();
 };
 fillLivePresets();
+// ---- while music plays ----
+let playSeq = 0, playUrl = "", playFor = "";
+async function showPlaying() {
+  const k = getSlot(sel), my = ++playSeq, img = $("playimg");
+  const covered = sel > KEYS && WIDE[getSlot(KEYS).playing];
+  $("playing").querySelector("optgroup").hidden = sel !== KEYS;
+  $("playnote").textContent = covered ? "While music plays, S0 fills this slot too (see its setting)."
+    : k.playing ? "Goes back to the normal look when the music stops or pauses."
+      + (k.playing.startsWith("cover") ? " Songs without a cover show their name." : "") : "";
+  const what = page + "\n" + sel + "\n" + k.playing;
+  if (!k.playing || covered || what !== playFor) img.hidden = true;   // not the picture of another slot
+  if (!k.playing || covered) return;
+  await new Promise(r => setTimeout(r, 150));       // a colour being dragged
+  if (my !== playSeq) return;
+  try {
+    const blob = await api("/api/preview", {method: "POST", body: JSON.stringify(
+      {key: k, settings: cfg.settings, strip: sel >= KEYS, playing: true})});
+    if (my !== playSeq) return;
+    URL.revokeObjectURL(playUrl); img.src = playUrl = URL.createObjectURL(blob); img.hidden = false; playFor = what;
+  } catch (e) { status(e.message, "err"); }
+}
+for (const id of ["playing", "bg", "fg"]) $(id).addEventListener("change", showPlaying);
 function edit(field, value, slot = sel, p = page, g = gesture) {
   if (!cfg.pages.has(p)) return;
   const key = {...getSlot(slot, p)};
@@ -920,11 +1068,16 @@ function renderGlobal() {
   $("bright").value = b; $("brightv").textContent = b + "%";
   $("gbg").value = hex(cfg.settings.bg, "#000000"); $("gfg").value = hex(cfg.settings.fg, "#ffffff");
   $("dock").classList.toggle("left-strip", cfg.settings.strip_side === "left");
+  $("banner").value = cfg.settings.song_banner || "";
   $("dtap").value = cfg.settings.double_tap_ms ?? "";
 }
 $("dtap").oninput = e => {
   const v = e.target.value === "" ? NaN : Math.round(+e.target.value);
   if (isNaN(v)) delete cfg.settings.double_tap_ms; else cfg.settings.double_tap_ms = v;
+  touch();
+};
+$("banner").onchange = e => {
+  if (e.target.value) cfg.settings.song_banner = e.target.value; else delete cfg.settings.song_banner;
   touch();
 };
 $("bright").oninput = e => { cfg.settings.brightness = +e.target.value;

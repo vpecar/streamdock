@@ -7,16 +7,22 @@ import re
 import shutil
 import tomllib
 
+from . import players
 from .device import KEY_COUNT, STRIP_COUNT
 
 DEFAULT_CONFIG = os.path.join(
     os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
     "streamdock", "config.toml")
 
-STR_FIELDS = ("label", "icon", "bg", "fg", "font", "live", "app", "keys", "text", "page",
-              "brightness")
-ACTION_FIELDS = ("app", "command", "keys", "text", "page", "brightness")
+STR_FIELDS = ("label", "icon", "bg", "fg", "font", "live", "app", "keys", "media", "text",
+              "page", "brightness")
+ACTION_FIELDS = ("app", "command", "keys", "media", "text", "page", "brightness")
 GESTURES = ("double", "shifted")    # sub-tables with the actions of a double tap / shift + tap
+# what a tile shows while music plays; the WIDE ones fill all three display slots and
+# belong to the first one, elsewhere they become their one-tile version
+PLAYING = ("cover", "song", "title", "artist", "album", "cover-song", "song-wide")
+WIDE = {"cover-song": "cover", "song-wide": "song"}
+BANNERS = ("top", "middle", "bottom")     # rows that can announce a new song
 SETTING_STR = ("default_page", "bg", "fg", "font", "strip_side")
 _BARE = re.compile(r"^[A-Za-z0-9_-]+$")
 _BRIGHT = re.compile(r"^[+-]?\d{1,3}$")
@@ -105,6 +111,8 @@ def clean_slot(raw, gestures: bool = True) -> dict:
                 out[f] = v if f in ("label", "text") else v.strip()
     if "brightness" in out and not _BRIGHT.match(out["brightness"]):
         del out["brightness"]
+    if "media" in out and not players.valid(out["media"]):
+        del out["media"]
     if "label" in out:
         out["label"] = clip_label(out["label"])
     cmd = raw.get("command")
@@ -118,6 +126,8 @@ def clean_slot(raw, gestures: bool = True) -> dict:
         out["font_size"] = n
     if "live" in out and (n := _num(raw.get("interval"), 1, 86400)) is not None:
         out["interval"] = n
+    if raw.get("playing") in PLAYING:
+        out["playing"] = raw["playing"]
     if gestures:
         if raw.get("shift") is True:
             # the shift key does nothing else when pressed
@@ -143,6 +153,10 @@ def clean_config(raw) -> dict:
     if not isinstance(rs.get("double_tap_ms"), bool) and (
             n := _num(rs.get("double_tap_ms"), 100, 1000, integer=True)) is not None:
         settings["double_tap_ms"] = n
+    if isinstance(rs.get("ignore_messengers"), bool):
+        settings["ignore_messengers"] = rs["ignore_messengers"]
+    if rs.get("song_banner") in BANNERS:
+        settings["song_banner"] = rs["song_banner"]
     pages = {}
     rp = raw.get("pages")
     if isinstance(rp, list):  # the editor sends [[name, page], ...] to keep the order
@@ -164,7 +178,9 @@ def clean_config(raw) -> dict:
                     if kind == "strip":
                         c = {k: v for k, v in c.items() if k in (
                             "label", "icon", "bg", "fg", "font", "font_size",
-                            "live", "interval")}
+                            "live", "interval", "playing")}
+                    if (kind == "keys" or int(idx) != 0) and c.get("playing") in WIDE:
+                        c["playing"] = WIDE[c["playing"]]
                     if c:
                         slots[str(int(idx))] = c
             if slots:

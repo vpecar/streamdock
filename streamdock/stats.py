@@ -12,6 +12,8 @@ import re
 import threading
 import time
 
+from . import players
+
 PREFIX = "stat:"
 
 # name -> (title, description, suggested refresh in seconds); the editor lists these
@@ -30,6 +32,10 @@ STATS = {
     "net-up": ("Up", "Upload speed", 2),
     "uptime": ("Up", "Time since boot", 60),
     "battery": ("Bat", "Battery charge", 60),
+    "song": ("", "Song playing (artist and title)", 3),
+    "song-title": ("", "Song playing (title)", 3),
+    "song-artist": ("", "Song playing (artist)", 3),
+    "song-album": ("", "Song playing (album)", 3),
 }
 
 _CPU_SENSORS = ("coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal",
@@ -46,6 +52,11 @@ _local = threading.local()
 
 def is_stat(spec) -> bool:
     return isinstance(spec, str) and spec.strip().lower().startswith(PREFIX)
+
+
+def is_song(spec) -> bool:
+    """Song names can be long: they are wrapped over several lines."""
+    return is_stat(spec) and spec.strip()[len(PREFIX):].strip().lower().startswith("song")
 
 
 def read(spec: str, title: str = "", max_age: float = _STALE) -> str:
@@ -286,7 +297,14 @@ def _battery(arg):
     raise LookupError("no battery")
 
 
+def _song(arg, *fields):
+    song = players.now_playing(arg)
+    return song and "\n".join(song[f] for f in fields if song[f]) or "\u266a"   # a note: silence
+
+
 _READERS = {
+    "song": lambda a: _song(a, "artist", "title"), "song-title": lambda a: _song(a, "title"),
+    "song-artist": lambda a: _song(a, "artist"), "song-album": lambda a: _song(a, "album"),
     "cpu": _cpu, "ram": _ram, "ram-used": _ram_used, "ram-free": _ram_free,
     "swap": _swap, "disk": _disk, "disk-used": _disk_used, "disk-free": _disk_free,
     "temp": _temp, "load": _load, "net-down": lambda a: _net(a, 0),

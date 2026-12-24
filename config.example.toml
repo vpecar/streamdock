@@ -20,17 +20,25 @@
 #                               another disk: "stat:disk:/home")
 #                               stat:temp  (CPU; "stat:temp:nvme" picks a sensor by name)
 #                               stat:load  stat:net-down  stat:net-up  stat:uptime  stat:battery
+#                               stat:song  stat:song-title  stat:song-artist  stat:song-album
+#                               (what is playing; "stat:song:vlc" looks at one player only)
 #                             These show a title over the value ("CPU" / "23%"); set `label`
 #                             to use your own title.
+#   playing = "cover"         shown instead while music plays: cover, song (artist and title),
+#                             title, artist or album. On strip.0 also "cover-song" and
+#                             "song-wide", which fill all three display slots
 #   app = "firefox.desktop"   open an installed application; the key shows its icon
 #                             unless you set `icon` yourself
 #   command = "shell command" run on press (or a list of commands)
 #   keys = "ctrl+alt+t"       send a key combo (xdotool syntax; several separated by spaces)
+#   media = "play-pause"      control the media player that is playing, or else the one used
+#                             last: play-pause, next, previous or stop
+#   media = "next@Audacious"  or always this player (the name shown in the editor)
 #   text = "hello"            type text
 #   page = "name"             switch page
 #   brightness = "+10"        change brightness ("+10", "-10" or "70")
 # If a key has several actions they all run. The display slots only take the
-# appearance options (label, icon, colours, font, live).
+# appearance options (label, icon, colours, font, live, playing).
 #
 # Double tap and shift (the dock cannot tell a long press from a short one):
 #   [pages.main.keys.N.double]    actions for two quick presses of key N
@@ -38,10 +46,14 @@
 #                                 (without one, shift + key N does the normal action)
 #   shift = true                  makes a key the shift key; it does nothing else and
 #                                 works for the keys on its own page
-# Both tables take the action options above: app, command, keys, text, page, brightness.
+# Both tables take the action options above: app, command, keys, media, text, page, brightness.
 #
 # [settings] holds brightness (0-100), default_page, and default bg / fg / font for
-# all keys. strip_side = "left" or "right" only changes how the editor draws the dock.
+# all keys. strip_side = "left" or "right" says where the three small slots are (used by the
+# editor and by song_banner).
+# song_banner = "bottom" shows artist and title across that row (top, middle or bottom) once
+# when a new song starts; pressing any key ends it early.
+# ignore_messengers = false lets `media` also pick Viber, Telegram, Discord and the like.
 # double_tap_ms = 300 is how long a key with a double-tap action waits for the second tap.
 
 [settings]
@@ -67,15 +79,15 @@ command = "xdg-open https://duckduckgo.com"
 
 [pages.main.keys.5]
 icon = "builtin:previous"
-keys = "XF86AudioPrev"
+media = "previous"
 
 [pages.main.keys.6]
 icon = "builtin:play-pause"
-keys = "XF86AudioPlay"
+media = "play-pause"
 
 [pages.main.keys.7]
 icon = "builtin:next"
-keys = "XF86AudioNext"
+media = "next"
 
 [pages.main.keys.8]
 icon = "builtin:volume-down"
