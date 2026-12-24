@@ -71,7 +71,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.5.0_all.deb
+sudo apt install ./streamdock_0.5.1_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you

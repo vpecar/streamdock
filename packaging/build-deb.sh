@@ -7,7 +7,7 @@ root=$(dirname "$here")
 version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$root/streamdock/__init__.py")
 [ -n "$version" ] || { echo "cannot read the version"; exit 1; }
 pkg=streamdock
-maintainer=${STREAMDOCK_MAINTAINER:-vpecar <vpecar@users.noreply.github.com>}
+maintainer=${STREAMDOCK_MAINTAINER:-vpecar <vlad@minimax-converter.com>}
 out="$root/dist"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
