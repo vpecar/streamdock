@@ -27,9 +27,24 @@ sizes, and are not supported yet.
 
 ## Screenshots
 
+The dock while nothing is playing, and the same page while a song plays: the clock turns into the
+cover, with artist and title below it.
+
+![The dock without music, and with cover, artist and title in the small slots](docs/screenshots/dock-music.png)
+
+A new song announced across the bottom row; the buttons come back afterwards:
+
+![Animation: artist and title scroll once across the bottom row of buttons](docs/screenshots/dock-banner.gif)
+
+(Both are put together from the images the program sends to the dock, with an invented song.)
+
+Setting that up in the editor:
+
+![Editor: a small slot that shows the cover, artist and title while music plays](docs/screenshots/editor-music.png)
+
 The key editor, with previews drawn exactly as the dock shows them. Here the play key is
-open on its double-tap action; `2×` and `⇧` mark keys with double-tap and shift actions, and key 12 is the
-shift key:
+open on its double-tap action, sent straight to the media player; `2×` and `⇧` mark keys with
+double-tap and shift actions, and key 12 is the shift key:
 
 ![Editor: a page of keys, the play key showing its double-tap action](docs/screenshots/editor-keys.png)
 
