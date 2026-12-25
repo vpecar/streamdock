@@ -1,0 +1,20 @@
+post_install() {
+  cat <<'MSG'
+==> Start the background service, now and at every login (as your user, without sudo):
+      systemctl --user enable --now streamdock.service
+    Then open "Stream Dock" from the applications menu.
+    If the editor reports "No permission", unplug the dock and plug it in again.
+MSG
+}
+
+post_upgrade() {
+  cat <<'MSG'
+==> To run the new version now: systemctl --user try-restart streamdock.service
+MSG
+}
+
+pre_remove() {
+  cat <<'MSG'
+==> If the service is still enabled: systemctl --user disable --now streamdock.service
+MSG
+}

@@ -1,0 +1,96 @@
+name: Packages
+
+# Tests and builds the packages on every push. For a tag v<version> the packages are also
+# added to the release of that tag; if there is none yet, a draft is made to look over.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    name: Debian, Ubuntu, Mint (.deb)
+    runs-on: ubuntu-latest
+    container: debian:12
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the build and tests need
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends python3-pil fontconfig fonts-dejavu-core
+      - name: Test
+        run: python3 -m unittest tests.test_streamdock
+      - name: Build
+        run: packaging/build-deb.sh
+      - name: Install and check
+        run: |
+          apt-get install -y -q --no-install-recommends ./dist/*.deb
+          packaging/check-installed.py "$(sed -n 's/^__version__ = "\(.*\)"/\1/p' streamdock/__init__.py)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+  arch:
+    name: Arch Linux (.pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what the build and tests need
+        run: pacman -Syu --noconfirm --needed python python-pillow fontconfig ttf-dejavu hicolor-icon-theme namcap
+      - name: Test and build
+        run: |
+          useradd -m builder
+          install -d -o builder dist
+          runuser -u builder -- env HOME=/home/builder packaging/build-arch.sh   # makepkg refuses root
+      - name: Install and check
+        run: |
+          namcap packaging/arch/PKGBUILD dist/*.pkg.tar.zst
+          pacman -U --noconfirm dist/*.pkg.tar.zst
+          packaging/check-installed.py "$(sed -n 's/^__version__ = "\(.*\)"/\1/p' streamdock/__init__.py)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Add to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb, arch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Upload
+        run: |
+          cd packages
+          ls "streamdock_${TAG#v}_all.deb" "streamdock-${TAG#v}"-*.pkg.tar.zst   # the tag must match the version
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --draft --verify-tag --generate-notes --title "StreamDock ${TAG#v}"
+          have=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          for f in *; do
+            if printf '%s\n' "$have" | grep -qxF "$f"; then
+              echo "::notice::$f is already in the release, left as it is"
+            else
+              gh release upload "$TAG" "$f"
+            fi
+          done

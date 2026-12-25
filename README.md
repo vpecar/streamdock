@@ -82,6 +82,24 @@ the dock in, open **Stream Dock** and set up your keys. Your settings live in
 
 Remove it with `sudo apt remove streamdock`.
 
+### Arch Linux (.pkg.tar.zst)
+
+Download `streamdock-<version>-1-any.pkg.tar.zst` from the
+[releases page](https://github.com/vpecar/streamdock/releases), then:
+
+```sh
+sudo pacman -U ./streamdock-0.6.0-1-any.pkg.tar.zst
+systemctl --user enable --now streamdock.service     # start it, now and at every login
+```
+
+Use this package rather than converting the .deb. If a converted one is installed and pacman
+reports conflicting files, add `--overwrite "/usr/lib/streamdock/*"` to the command above. Key combos and typed text need `xdotool`
+and an X11 session; on Wayland everything else works the same, but it has not been tested there.
+
+To build it yourself: `packaging/build-arch.sh -s` in a checkout (needs `base-devel`).
+Remove it with `systemctl --user disable --now streamdock.service` and
+`sudo pacman -R streamdock`.
+
 ### Build the .deb
 
 ```sh

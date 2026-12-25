@@ -12,37 +12,13 @@ out="$root/dist"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 
-d() { install -d -m 755 "$stage/$1"; }
-f() { install -D -m "${3:-644}" "$1" "$stage/$2"; }
-
-for src in "$root"/streamdock/*.py "$root"/streamdock/gui.html "$root"/streamdock/logo.png; do
-    f "$src" "usr/lib/streamdock/streamdock/$(basename "$src")"
-done
-f "$here/streamdockctl" usr/bin/streamdockctl 755
-f "$root/udev/60-streamdock.rules" usr/lib/udev/rules.d/60-streamdock.rules
-f "$here/streamdock.service" usr/lib/systemd/user/streamdock.service
-f "$here/streamdock-editor.desktop" usr/share/applications/streamdock-editor.desktop
-f "$root/config.example.toml" usr/share/streamdock/config.example.toml
-f "$root/README.md" "usr/share/doc/$pkg/README.md"
-f "$root/docs/PROTOCOL.md" "usr/share/doc/$pkg/PROTOCOL.md"
-f "$root/LICENSE" "usr/share/doc/$pkg/copyright"
-d "usr/share/doc/$pkg"
+"$here/install-files.sh" "$stage"
+install -m 644 "$root/LICENSE" "$stage/usr/share/doc/$pkg/copyright"
 printf '%s (%s) unstable; urgency=low\n\n  * Release %s.\n\n -- %s  %s\n' \
     "$pkg" "$version" "$version" "$maintainer" "$(date -R)" | gzip -9n > "$stage/usr/share/doc/$pkg/changelog.gz"
 chmod 644 "$stage/usr/share/doc/$pkg/changelog.gz"
 
-for size in 32 48 64 128 256 512; do
-    d "usr/share/icons/hicolor/${size}x${size}/apps"
-    python3 - "$root/assets/streamdock.png" "$stage/usr/share/icons/hicolor/${size}x${size}/apps/streamdock.png" "$size" <<'PY'
-import sys
-from PIL import Image
-src, dst, size = sys.argv[1], sys.argv[2], int(sys.argv[3])
-Image.open(src).convert("RGBA").convert("RGBa").resize((size, size), Image.LANCZOS).convert("RGBA").save(dst, optimize=True)
-PY
-    chmod 644 "$stage/usr/share/icons/hicolor/${size}x${size}/apps/streamdock.png"
-done
-
-d DEBIAN
+install -d -m 755 "$stage/DEBIAN"
 kb=$(du -sk "$stage" | cut -f1)
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: $pkg
