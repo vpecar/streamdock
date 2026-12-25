@@ -14,12 +14,13 @@ import time
 from .config import BANNERS, DEFAULT_CONFIG, WIDE, clip_label, ensure_config, load_config
 from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_COUNT, STRIP_SIZE, StreamDock,
                      StreamDockError, encode_image, find_devices)
-from . import apps, icons, players, render, stats
+from . import apps, icons, players, render, stats, status
 from .render import Banner, render_song, render_tile
 
 SONG_EVERY = 2.0      # seconds between looks at what is playing, on pages that show it
 FRAME = 0.1           # seconds between pictures of a scrolling banner
 ART_RETRY = 15.0      # seconds until a cover that could not be downloaded is tried again
+STATUS_EVERY = 5.0    # seconds between looks whether the status file is still in place
 SHIFT_TIMEOUT = 5.0   # seconds an armed shift key waits for the next key
 _SESSION_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
@@ -76,6 +77,10 @@ class Daemon:
         self.banner_tiles: dict[int, bytes] = {}    # slot -> what it shows of the banner
         self.banner_song = None             # announced last, so a pause does not repeat it
         self.last_player = ""               # bus name of the player last controlled
+        self.status_path = ""               # where to report to the editor, set by run()
+        self.wanted: tuple | None = None    # (state, extra) to report
+        self.reported: tuple | None = None  # what was written last
+        self.status_due, self.status_error = 0.0, ""
         self.stop = False
 
     # ---- config ----------------------------------------------------------
@@ -274,6 +279,8 @@ class Daemon:
                 return
             try:
                 subprocess.run(["xdotool", *args], timeout=timeout, env=self._env())
+            except subprocess.TimeoutExpired:   # its message would put the typed text in the log
+                log(f"xdotool {args[0]} timed out")
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 log(f"xdotool failed: {e}")
         self.jobs.put(job)
@@ -494,8 +501,32 @@ class Daemon:
             self.banner_next = self.banner_at + self.banner.seconds
 
     # ---- device ----------------------------------------------------------
+    def report(self, state: str, **extra) -> None:
+        """Tell the editor how the dock is doing."""
+        self.wanted = (state, extra)
+        self.flush_status()
+
+    def flush_status(self) -> None:
+        """Write the status if it changed, could not be written before, or the file is gone.
+
+        A second daemon started by hand takes the file over and removes it when it ends.
+        """
+        self.status_due = time.monotonic() + STATUS_EVERY
+        if not self.status_path or not self.wanted:
+            return
+        if self.reported == self.wanted and status.read(self.status_path):
+            return
+        try:
+            status.write(self.status_path, self.wanted[0], **self.wanted[1])
+            self.reported, self.status_error = self.wanted, ""
+        except OSError as e:
+            if str(e) != self.status_error:     # say it once, not on every try
+                log(f"cannot write {self.status_path}: {e}")
+                self.status_error = str(e)
+
     def connect(self) -> bool:
         if not find_devices():
+            self.report("waiting")
             return False
         dock = None
         try:
@@ -508,12 +539,15 @@ class Daemon:
             self.sent.clear()
             self.draw_page(force=True)
             self.connect_error = ""
-            log(f"connected {dock.path}, firmware {dock.firmware_version()}")
+            firmware = dock.firmware_version()
+            log(f"connected {dock.path}, firmware {firmware}")
+            self.report("connected", firmware=firmware)
             return True
         except (OSError, StreamDockError) as e:
             if str(e) != self.connect_error:     # say it once, not every two seconds
                 log(f"cannot open device: {e}")
                 self.connect_error = str(e)
+            self.report("error", error=str(e))
             self.dock = None
             if dock:
                 dock.close(blank=False)
@@ -526,6 +560,7 @@ class Daemon:
         if dock:
             dock.close(blank=False)
             log("device disconnected, waiting for it to come back")
+            self.report("waiting")
 
     # ---- main loop -------------------------------------------------------
     def run(self) -> None:
@@ -539,10 +574,21 @@ class Daemon:
             log(f"cannot create {self.config_path}: {e}")
         if not self.load_config():
             raise SystemExit(1)
+        self.status_path = status.status_path()
+        self.report("starting")
+        try:
+            self._loop()
+        finally:
+            if self.status_path:
+                status.remove(self.status_path)
+
+    def _loop(self) -> None:
         self._probe_scopes()
         threading.Thread(target=self._job_loop, daemon=True).start()
         retry_at = 0.0
         while not self.stop:
+            if time.monotonic() >= self.status_due:
+                self.flush_status()
             try:
                 if self.dock is None and time.monotonic() >= retry_at:
                     retry_at = time.monotonic() + 2

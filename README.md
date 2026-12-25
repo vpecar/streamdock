@@ -71,7 +71,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.5.1_all.deb
+sudo apt install ./streamdock_0.6.0_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you
@@ -116,6 +116,10 @@ streamdockctl image 3 a.png   # one-off image on key 3
 systemctl --user restart streamdock
 journalctl --user -u streamdock -f
 ```
+
+The editor shows at the top whether the dock is connected and, if it is not, what to do
+about it. Click that status, or **Log**, to read and copy the service's log, for example for a bug
+report; the host name and your home folder's path are left out.
 
 Keys are numbered 0–14, left to right and top to bottom; the display slots are 15–17 on
 the command line and `strip.0`–`strip.2` in the config. The config options are described

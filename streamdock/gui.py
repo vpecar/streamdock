@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
-from . import __version__, apps, icons, players, stats
+from . import __version__, apps, icons, players, stats, status
 from .config import clean_slot, clip_label, load_config, save_config
 from .device import KEY_SIZE, STRIP_COUNT, STRIP_SIZE
 from .render import load_icon, render_song, render_tile
@@ -179,6 +179,10 @@ class Handler(BaseHTTPRequestHandler):
                 running = []
             return self._json({"players": players.overview(
                 running, list((self.server.apps or {}).values()))})
+        if url.path == "/api/device":
+            return self._json(status.check())
+        if url.path == "/api/log":
+            return self._json({"log": status.report()})
         if url.path == "/api/config":
             try:
                 return self._json({"config": _wire(load_config(self.server.config_path)),

@@ -7,12 +7,13 @@ import threading
 import time
 import tomllib
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
 from PIL import Image
 
-from streamdock import apps, config, daemon, device, gui, icons, players, render, stats
+from streamdock import apps, config, daemon, device, gui, icons, players, render, stats, status
 from streamdock.render import Banner, render_song, render_tile, wrap_tiles
 
 
@@ -810,6 +811,146 @@ class Stats(unittest.TestCase):
         self.assertRegex(stats.read("stat:disk"), r"^Disk\n\d+%$")
 
 
+class Status(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "status.json")
+        self.devices, self.service = [], "inactive"
+        for name, value in (("status_path", lambda: self.path), ("find_devices", lambda: self.devices),
+                            ("service_state", lambda: self.service)):
+            p = mock.patch.object(status, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        # the test runner is not called streamdock, so let any live process count
+        self.alive = mock.patch.object(status, "read", self.read)
+        self.alive.start()
+        self.addCleanup(self.alive.stop)
+
+    def read(self, path):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except OSError:
+            return None
+
+    def state(self):
+        return status.check()["state"]
+
+    def test_without_a_daemon(self):
+        for service, state in (("inactive", "stopped"), ("", "stopped"), ("failed", "failing"),
+                               ("activating", "failing"), ("missing", "missing"), ("active", "silent")):
+            self.service = service
+            self.assertEqual(self.state(), state)
+
+    def test_with_a_daemon(self):
+        status.write(self.path, "waiting")
+        self.assertEqual(self.state(), "waiting")
+        self.devices = ["/dev/null"]                    # just plugged in, may be opened
+        self.assertEqual(self.state(), "connecting")
+        status.write(self.path, "error", error="device is locked by another process")
+        self.assertEqual((self.state(), status.check()["hint"]),
+                         ("error", "device is locked by another process"))
+        self.devices = ["/nonexistent"]                 # may not be opened
+        with mock.patch.object(status, "RULE_DIRS", ("/nonexistent",)):
+            self.assertIn("missing", status.check()["hint"])
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, status.RULE), "w").close()
+            with mock.patch.object(status, "RULE_DIRS", (d,)):
+                self.assertIn("udevadm", status.check()["command"])
+        status.write(self.path, "connected", firmware=None)
+        self.assertEqual(self.state(), "connected")
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["status.json"])
+
+    def test_stale_or_broken_file(self):
+        self.alive.stop()
+        try:
+            self.assertIsNone(status.read(self.path))
+            for text in ("", "[]", "{}", '{"pid": "x"}', '{"pid": 1}', '{"pid": 999999999}'):
+                with open(self.path, "w") as f:
+                    f.write(text)
+                self.assertIsNone(status.read(self.path), text)
+                status.remove(self.path)                # not ours: left alone
+                self.assertTrue(os.path.exists(self.path))
+            status.write(self.path, "waiting")
+            status.remove(self.path)
+            self.assertFalse(os.path.exists(self.path))
+        finally:
+            self.alive.start()
+
+    def test_daemon_reports(self):
+        d = daemon.Daemon("unused")
+        d.report("waiting")                             # no path, as in the other tests: no file
+        self.assertFalse(os.path.exists(self.path))
+        d.status_path = self.path
+        with mock.patch.object(daemon, "find_devices", lambda: []):
+            d.connect()
+        self.assertEqual(self.read(self.path)["state"], "waiting")
+        dock = mock.Mock(path="/dev/x")
+        dock.firmware_version.return_value = "V1"
+        with mock.patch.object(daemon, "find_devices", lambda: ["/dev/x"]), \
+                mock.patch.object(daemon, "StreamDock", lambda: dock):
+            self.assertTrue(d.connect())
+        self.assertEqual((self.read(self.path)["state"], self.read(self.path)["firmware"]), ("connected", "V1"))
+        d.drop()
+        self.assertEqual(self.read(self.path)["state"], "waiting")
+        with mock.patch.object(daemon, "find_devices", lambda: ["/dev/x"]), \
+                mock.patch.object(daemon, "StreamDock", side_effect=OSError("busy")):
+            self.assertFalse(d.connect())
+        self.assertEqual(self.read(self.path)["error"], "busy")
+
+    def test_status_file_is_restored(self):
+        d = daemon.Daemon("unused")
+        d.status_path = self.path
+        d.report("connected", firmware="V1")
+        os.unlink(self.path)                            # a second daemon came and went
+        d.flush_status()
+        self.assertEqual(self.read(self.path)["state"], "connected")
+        with mock.patch.object(status, "write", side_effect=OSError("full")):
+            d.report("waiting")
+            d.flush_status()
+        self.assertEqual(self.read(self.path)["state"], "connected")
+        d.flush_status()                                # there is room again
+        self.assertEqual(self.read(self.path)["state"], "waiting")
+        with mock.patch.object(status, "write") as write:
+            d.flush_status()
+        write.assert_not_called()                       # nothing to do
+
+    def test_typed_text_stays_out_of_the_log(self):
+        d, logged = daemon.Daemon("unused"), []
+        d._xdotool("type", "--", "hunter2")
+        with mock.patch.object(daemon.shutil, "which", lambda c: "/bin/" + c), \
+                mock.patch.object(daemon.subprocess, "run",
+                                  side_effect=daemon.subprocess.TimeoutExpired(["xdotool", "hunter2"], 5)), \
+                mock.patch.object(daemon, "log", logged.append):
+            d.jobs.get()()
+        self.assertEqual(logged, ["xdotool type timed out"])
+        line = json.dumps({"MESSAGE": "12:00:01 xdotool failed: Command '['xdotool', 'hunter2']' timed out",
+                           "__REALTIME_TIMESTAMP": "1700000000000000"})
+        self.assertNotIn("hunter2", status._journal_line(line))     # written by an older version
+
+    def test_home_folder_spellings(self):
+        with mock.patch.object(os.path, "expanduser", lambda p: "/var/home/al"):
+            self.assertEqual(status._private("/var/home/al/x /home/al/y '/home/al'. /home/al. /home/al2 /home/al.old"),
+                             "~/x ~/y '~'. ~. /home/al2 /home/al.old")
+
+    def test_report_hides_names(self):
+        home = os.path.expanduser("~")
+        entries = [{"MESSAGE": f"12:00:01 config error ({home}/.config/x): bad", "_HOSTNAME": "secret-host"},
+                   {"MESSAGE": list(b"raw \xff")}, {"MESSAGE": None}, {"MESSAGE": f"{home}2/x"}]
+        journal = "\n".join(json.dumps({**e, "__REALTIME_TIMESTAMP": "1700000000000000"})
+                            for e in entries) + "\nnot json\n"
+        with mock.patch.object(status, "_output", lambda *cmd: journal):
+            text = status.report()
+        self.assertIn(" config error (~/.config/x): bad", text)
+        self.assertNotIn("12:00:01", text)
+        self.assertIn("raw \ufffd", text)
+        self.assertIn(f"{home}2/x", text)               # another folder, not ours
+        self.assertNotIn("secret-host", text)
+        with mock.patch.object(status, "_output", lambda *cmd: ""):
+            self.assertIn("No log found", status.report())
+
+
 class Gui(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -855,6 +996,14 @@ class Gui(unittest.TestCase):
             Image.open(io.BytesIO(png)).verify()
             shots.append(png)
         self.assertEqual(len(set(shots)), 3)
+
+    def test_device_and_log(self):
+        for path in ("/api/device", "/api/log"):
+            self.assertEqual(self.call(path, token=False)[0], 403)
+        with mock.patch.object(status, "check", lambda: {"text": "Connected", "state": "connected"}), \
+                mock.patch.object(status, "_output", lambda *cmd: ""):
+            self.assertEqual(json.loads(self.call("/api/device")[1])["text"], "Connected")
+            self.assertIn("Dock: Connected", json.loads(self.call("/api/log")[1])["log"])
 
     def test_one_time_open_link(self):
         self.srv.nonce = "abc123"

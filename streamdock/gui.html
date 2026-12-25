@@ -9,7 +9,7 @@
 :root {
   color-scheme: dark;
   --bg: #14151a; --panel: #1d1f27; --panel2: #262934; --line: #343846;
-  --text: #e8e9ee; --dim: #9a9fb0; --accent: #6ea8ff; --danger: #ff7a7a; --ok: #6fd39a;
+  --text: #e8e9ee; --dim: #9a9fb0; --accent: #6ea8ff; --danger: #ff7a7a; --ok: #6fd39a; --warn: #f0c060;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text);
@@ -24,8 +24,8 @@ h1 { font-size: 16px; margin: 0; font-weight: 600; }
 .youtube { color: #ff8a80; border-color: #5e2f2c; }
 .youtube:hover { border-color: #ff8a80; background: rgba(255,138,128,.08); }
 .ver { color: var(--dim); font-size: 12px; }
-.path { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
-.spacer { flex: 1; }
+.path { color: var(--dim); font-size: 12px; flex: 1 1 0; min-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
 button, select, input, textarea { font: inherit; color: var(--text); }
 button { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px;
   padding: 6px 12px; cursor: pointer; }
@@ -37,8 +37,8 @@ button.danger:hover { border-color: var(--danger); color: var(--danger); }
 button.small { padding: 3px 8px; font-size: 12px; }
 .row > button { flex: none; white-space: nowrap; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; flex-wrap: wrap; }
-.left { flex: 0 1 auto; min-width: 0; }
+main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; justify-content: center; flex-wrap: wrap; }
+.left { flex: 0 1 675px; min-width: 0; }   /* the dock's width, so page tabs cannot move the layout */
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
 .tab { border-radius: 16px; padding: 4px 14px; }
 .tab.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
@@ -79,6 +79,20 @@ input[type=color] { width: 38px; height: 32px; padding: 2px; background: var(--p
   border: 1px solid var(--line); border-radius: 6px; flex: none; }
 input[type=range] { width: 160px; accent-color: var(--accent); }
 .note { font-size: 12px; color: var(--dim); margin-top: 3px; }
+.device { display: inline-flex; align-items: center; gap: 7px; border-radius: 16px; padding: 4px 12px;
+  font-size: 13px; white-space: nowrap; }
+.device::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--dim); }
+.device.ok::before { background: var(--ok); } .device.wait::before { background: var(--warn); }
+.device.err::before { background: var(--danger); }
+#devhelp { padding: 9px 20px; border-bottom: 1px solid var(--line); background: var(--panel); font-size: 13px;
+  text-align: center; }
+#devhelp[hidden] { display: none; }
+code { font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 12px; background: var(--panel2);
+  border-radius: 4px; padding: 2px 6px; user-select: all; overflow-wrap: anywhere; }
+#logdlg { width: min(960px, 94vw); }
+#logtext { margin: 12px 0 0; padding: 10px 12px; height: 56vh; overflow: auto; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
 #status { font-size: 13px; color: var(--dim); min-width: 90px; text-align: right; }
 #status.err { color: var(--danger); } #status.ok { color: var(--ok); }
 dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line);
@@ -115,16 +129,18 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
   <img class="logo" src="__LOGO__" alt="" width="34" height="34">
   <h1>Stream Dock</h1>
   <span class="ver">v__VERSION__</span>
+  <button class="device" id="device" title="Show the log">Checking…</button>
   <span class="path" id="path"></span>
-  <span class="spacer"></span>
   <a class="donate" href="https://paypal.me/mtstech" target="_blank" rel="noopener noreferrer"
      title="Support the project with a donation (opens PayPal)">♥ Donate</a>
   <a class="donate youtube" href="https://www.youtube.com/channel/UC7OwfjgVADe5s5f9f8P-0zA" target="_blank"
      rel="noopener noreferrer" title="Visit my YouTube channel">▶ YouTube</a>
   <span id="status" role="status"></span>
+  <button id="log" title="Show the log of the background service">Log</button>
   <button id="revert">Revert</button>
   <button id="save" class="primary" disabled>Save</button>
 </header>
+<div id="devhelp" role="status" hidden></div>
 <main>
   <section class="left">
     <div class="tabs" id="tabs"></div>
@@ -248,6 +264,16 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
     <button class="small" id="puse">Use</button></div>
   <div class="pgrid glyphs" id="pglyphs" style="margin-top:8px"></div>
   <h3>Applications</h3><div class="pgrid" id="papps"><span class="note">Loading…</span></div>
+</dialog>
+
+<dialog id="logdlg" aria-label="Log">
+  <div class="row"><strong style="flex:1">Log</strong>
+    <button id="logreload">Refresh</button>
+    <button id="logcopy" class="primary">Copy</button>
+    <button id="logclose">Close</button></div>
+  <div class="note">Handy for a bug report. It lists the commands your keys ran and may name programs you use, so read it
+    before posting it in public.</div>
+  <pre id="logtext" tabindex="0"></pre>
 </dialog>
 
 <script>
@@ -1039,7 +1065,7 @@ window.addEventListener("keydown", e => {
     const ctrl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
     if (ctrl && key === "s") { e.preventDefault(); save(); return; }
     // copy and paste of keys, unless the user is typing or a dialog is open
-    if (!cfg || e.altKey || $("picker").open
+    if (!cfg || e.altKey || document.querySelector("dialog[open]")
         || e.target.closest?.("input, textarea, select, [contenteditable]")) return;
     const text = getSelection();     // page text selected: Ctrl+C / X / A are the browser's
     if (ctrl && "cxa".includes(key) && text && !text.isCollapsed) return;
@@ -1102,7 +1128,7 @@ function canon(v) {   // JSON with sorted keys and no empty objects, for compari
 async function load() {
   try {
     const r = await api("/api/config");
-    modes.clear(); liveCustom.clear(); undo = null; showClip(); adopt(r.config); $("path").textContent = r.path;
+    modes.clear(); liveCustom.clear(); undo = null; showClip(); adopt(r.config); $("path").textContent = $("path").title = r.path;
     showAll(); clean(); status("");
   } catch (e) { status(e.message, "err"); }
 }
@@ -1126,11 +1152,48 @@ $("save").onclick = save;
 $("revert").onclick = () => { if (!dirty || confirm("Discard unsaved changes?")) load(); };
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
+// ---- state of the dock, and the log ----
+let devSeen = "";
+async function checkDevice() {
+  let d;
+  try { d = await api("/api/device"); }
+  catch (e) { d = {level: "", text: "Unknown", hint: "", command: ""}; }   // the ping below reports a dead editor
+  const now = JSON.stringify(d);
+  if (now === devSeen) return;        // leave the page alone, someone may be selecting the command
+  devSeen = now;
+  const b = $("device"), help = $("devhelp");
+  b.textContent = d.text; b.className = "device " + d.level;
+  b.title = (d.firmware ? `Firmware ${d.firmware}. ` : "") + "Click to show the log";
+  help.textContent = d.hint; help.hidden = !d.hint;
+  if (d.command) { const c = document.createElement("code"); c.textContent = d.command; help.append(" ", c); }
+}
+async function deviceLoop() {
+  if (!document.hidden) await checkDevice();
+  setTimeout(deviceLoop, 3000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkDevice(); });
+async function showLog() {
+  const t = $("logtext"); t.textContent = "Loading…"; $("logcopy").disabled = true;
+  try { t.textContent = (await api("/api/log")).log; $("logcopy").disabled = false; }
+  catch (e) { t.textContent = e.message; }
+  t.scrollTop = t.scrollHeight;
+}
+$("device").onclick = $("log").onclick = () => { stopRec(); $("logcopy").textContent = "Copy"; $("logdlg").showModal(); showLog(); };
+$("logreload").onclick = showLog;
+$("logclose").onclick = () => $("logdlg").close();
+$("logcopy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("logtext").textContent); $("logcopy").textContent = "Copied"; }
+  catch (e) {                         // no clipboard access: select it, so Ctrl+C works
+    getSelection().selectAllChildren($("logtext")); $("logcopy").textContent = "Press Ctrl+C";
+  }
+  setTimeout(() => $("logcopy").textContent = "Copy", 2500);
+};
+
 // lets a server started from the app menu quit when this page goes away
 setInterval(() => api("/api/ping", {method: "POST"}).catch(() => status("Editor is not running any more — start it again", "err")), 20000);
 window.addEventListener("pagehide", () => fetch("/api/bye", {method: "POST", keepalive: true, headers: {"X-Token": TOKEN}}));
 
-buildDock(); buildActions(); load().then(loadExtras);
+buildDock(); buildActions(); deviceLoop(); load().then(loadExtras);
 </script>
 </body>
 </html>
