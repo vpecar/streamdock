@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
-from . import __version__, apps, icons, players, stats, status
+from . import __version__, apps, backup, icons, players, stats, status
 from .config import clean_slot, clip_label, load_config, save_config
 from .device import KEY_SIZE, STRIP_COUNT, STRIP_SIZE
 from .render import load_icon, render_song, render_tile
@@ -124,12 +124,12 @@ class Handler(BaseHTTPRequestHandler):
         srv.last_seen, srv.bye_at = time.monotonic(), 0.0
         return True
 
-    def _body(self) -> bytes:
+    def _body(self, most: int = MAX_BODY) -> bytes:
         try:
             n = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             n = -1
-        if not 0 <= n <= MAX_BODY:
+        if not 0 <= n <= most:
             raise ValueError("bad request size")
         return self.rfile.read(n)
 
@@ -183,6 +183,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(status.check())
         if url.path == "/api/log":
             return self._json({"log": status.report()})
+        if url.path == "/api/export":
+            try:
+                data, info = backup.export_config(self.server.config_path)
+            except Exception as e:
+                return self._json({"error": f"cannot export: {e}"}, 500)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/gzip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{backup.default_name()}"')
+            self.send_header("X-Icons", str(info["icons"]))
+            self.send_header("X-Missing", str(len(info["missing"])))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if url.path == "/api/config":
             try:
                 return self._json({"config": _wire(load_config(self.server.config_path)),
@@ -196,7 +212,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorised(url) or not self.headers.get("X-Token"):
             return self._send(403, b"forbidden", "text/plain")
         try:
-            body = self._body()
+            body = self._body(backup.MAX_TOTAL if url.path == "/api/import" else MAX_BODY)
+            if url.path == "/api/import":
+                done = backup.import_config(self.server.config_path, body, self.server.icon_dir)
+                return self._json({**done, "config": _wire(done["config"])})
             if url.path == "/api/ping":
                 return self._json({"ok": True})
             if url.path == "/api/bye":      # the page is closing (or reloading)

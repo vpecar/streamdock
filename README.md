@@ -13,7 +13,7 @@ Python 3.11+ and Pillow.
 - **Daemon** (`streamdockctl run`): pages of keys defined in a TOML file. A key can show a
   label, an icon or the live output of a command, and on press can run a command, send a
   key combo, type text, switch page or change brightness. Reloads the config when it
-  changes and reconnects after a replug.
+  changes, reconnects after a replug and can dim the dock while nobody is at the computer.
 - **Editor** (`streamdockctl gui`): a local web page for laying out keys, with previews
   rendered exactly as the dock shows them. Pick what a key does from one list (open an
   installed application, a website, a shortcut, media and volume keys, page switch, ...)
@@ -71,7 +71,7 @@ Download `streamdock_<version>_all.deb` from the
 (below), then:
 
 ```sh
-sudo apt install ./streamdock_0.6.0_all.deb
+sudo apt install ./streamdock_0.7.0_all.deb
 ```
 
 This installs the driver and the `streamdockctl` command, the udev rule that lets you
@@ -88,7 +88,7 @@ Download `streamdock-<version>-1-any.pkg.tar.zst` from the
 [releases page](https://github.com/vpecar/streamdock/releases), then:
 
 ```sh
-sudo pacman -U ./streamdock-0.6.0-1-any.pkg.tar.zst
+sudo pacman -U ./streamdock-0.7.0-1-any.pkg.tar.zst
 systemctl --user enable --now streamdock.service     # start it, now and at every login
 ```
 
@@ -129,6 +129,7 @@ streamdockctl gui                 # edit keys in the browser (also "Stream Dock"
 streamdockctl info            # device and firmware
 streamdockctl monitor         # print key presses (-r adds the raw reports)
 streamdockctl brightness 40
+streamdockctl export          # config and key pictures as one .tar.gz, see Export and import
 streamdockctl text 0 "Hi"     # one-off text on key 0
 streamdockctl image 3 a.png   # one-off image on key 3
 systemctl --user restart streamdock
@@ -250,6 +251,38 @@ shift = true
 A `double` or `shifted` table takes the same actions as a key: `app`, `command`, `keys`, `media`, `text`,
 `page` and `brightness`. In the editor, pick **Tap**, **Double tap** or **Shift + tap** above the
 action fields; keys with extra actions are marked `2×` and `⇧` in the corner.
+
+### Dim when idle
+
+**Dim when idle** in the editor (`dim_after = 5` under `[settings]`, in minutes) turns the dock down
+when mouse, keyboard and the dock's own keys have been left alone that long, and back up the moment
+one of them is used. A key pressed on a dimmed dock does its normal action. **Dimmed to**
+(`dim_brightness`, 0-100, 10 unless set) is how bright it stays meanwhile; a value above the normal
+brightness changes nothing.
+
+The idle time comes from the X server on X11 (needs `libXss`, which most desktops already have),
+and under Wayland from the compositor (`ext-idle-notify`: KDE Plasma, Sway, Hyprland, niri, COSMIC,
+labwc and others) or from GNOME Shell. Where none of them answers, the dock stays bright and the
+log says why. An older Wayland compositor (the first version of that protocol) does not call the
+computer idle while a video player keeps the screen on, so the dock stays bright then too.
+
+### Export and import
+
+**Export…** in the editor downloads everything as one file, `streamdock-backup-<date>.tar.gz`: all
+pages and settings, and the picture files your keys use, wherever they are on disk. **Import…** on
+this or another computer replaces the config by the one in such a file and puts the pictures into
+`~/.config/streamdock/icons/`. A copy of the config it replaces is kept beside it, as
+`config.toml.before-import-<date>-<time>`.
+From a terminal:
+
+```sh
+streamdockctl export                      # or: streamdockctl export my-dock.tar.gz
+streamdockctl import my-dock.tar.gz
+```
+
+Export takes the config as last saved, and the pictures as the small PNGs the dock shows. Scripts that your commands call and font files named by
+path are not part of it, and a key that opens an application needs that application on the other
+computer too. Keys run commands, so only import a file you trust.
 
 ### Copy and paste keys
 

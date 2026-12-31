@@ -40,8 +40,9 @@ button.small { padding: 3px 8px; font-size: 12px; }
 main { display: flex; gap: 24px; padding: 20px; align-items: flex-start; justify-content: center; flex-wrap: wrap; }
 .left { flex: 0 1 675px; min-width: 0; }   /* the dock's width, so page tabs cannot move the layout */
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; align-items: center; }
-.tab { border-radius: 16px; padding: 4px 14px; }
-.tab.on { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+.tabs label { margin: 0; font-size: 13px; }
+.tabs select { width: auto; min-width: 170px; max-width: 300px; font-weight: 600; }
+.tabs .count { color: var(--dim); font-size: 13px; margin-right: 6px; }
 .dock { display: inline-flex; gap: 18px; background: #0a0a0d; border: 1px solid var(--line);
   border-radius: 18px; padding: 18px; max-width: 100%; overflow-x: auto; }
 .dock.left-strip { flex-direction: row-reverse; }
@@ -161,6 +162,14 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
     <div class="global">
       <div><label for="bright">Brightness <span id="brightv"></span></label>
         <input type="range" id="bright" min="0" max="100" step="1"></div>
+      <div><label for="dimafter">Dim when idle</label><select id="dimafter"
+          title="Turns the dock down when mouse, keyboard and the dock's keys have been left alone this long; any of them brings it back">
+          <option value="">Never</option><option value="1">After 1 minute</option>
+          <option value="2">After 2 minutes</option><option value="5">After 5 minutes</option>
+          <option value="10">After 10 minutes</option><option value="15">After 15 minutes</option>
+          <option value="30">After 30 minutes</option><option value="60">After 1 hour</option></select></div>
+      <div id="dimbox"><label for="dimto">Dimmed to <span id="dimtov"></span></label>
+        <input type="range" id="dimto" min="0" max="100" step="1"></div>
       <div><label for="defpage">Start page</label><select id="defpage"></select></div>
       <div><label>Default colours</label>
         <div class="row"><input type="color" id="gbg" title="Default background">
@@ -174,6 +183,9 @@ dialog h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; c
           <option value="middle">Across the middle row</option>
           <option value="bottom">Across the bottom row</option></select></div>
       <div><button class="small" id="flip" title="Match where the small slots are on your dock">Move strip to other side</button></div>
+      <div class="row"><button class="small" id="export" title="Download all pages, settings and key pictures as one .tar.gz file">Export…</button>
+        <button class="small" id="import" title="Replace all pages and settings by those of an exported file">Import…</button>
+        <input type="file" id="importfile" accept=".gz,.tgz,application/gzip" hidden></div>
     </div>
   </section>
 
@@ -388,17 +400,24 @@ function buildDock() {
 
 // ---- pages ----
 function showPage(name, slot = sel) { page = name; renderTabs(); refreshAll(); select(slot); }
-function renderTabs() {
-  const t = $("tabs"); t.textContent = "";
-  for (const name of pageNames()) {
-    const b = document.createElement("button");
-    b.className = "tab" + (name === page ? " on" : ""); b.textContent = name;
-    b.onclick = () => showPage(name);
-    t.append(b);
-  }
-  const mk = (txt, fn, cls = "small") => { const b = document.createElement("button");
-    b.className = cls; b.textContent = txt; b.onclick = fn; t.append(b); };
+function renderTabs() {   // a list instead of one button per page: there may be many
+  const t = $("tabs"), names = pageNames(), at = names.indexOf(page);
+  const was = document.activeElement, had = t.contains(was) ? was.id || was.title : "";
+  t.textContent = "";
+  const label = document.createElement("label"); label.htmlFor = "pagesel"; label.textContent = "Page";
+  const list = document.createElement("select"); list.id = "pagesel";
+  for (const name of names) list.append(new Option(name, name));
+  list.value = page; list.onchange = () => showPage(list.value);
+  const mk = (txt, fn, cls = "small", title = "") => { const b = document.createElement("button");
+    b.className = cls; b.textContent = txt; b.onclick = fn; if (title) b.title = title; t.append(b); return b; };
+  t.append(label, list);
+  mk("‹", () => showPage(names[at - 1]), "small", "Previous page").disabled = at <= 0;
+  mk("›", () => showPage(names[at + 1]), "small", "Next page").disabled = at >= names.length - 1;
+  const count = document.createElement("span"); count.className = "count";
+  count.textContent = `${at + 1} of ${names.length}`; t.append(count);
   mk("+ Page", addPage); mk("Rename", renamePage); mk("Delete", deletePage, "small danger");
+  // all of this was just rebuilt: keep the keyboard where it was, so paging can go on
+  if (had) ([...t.querySelectorAll("button")].find(b => b.title === had && !b.disabled) || list).focus();
   const dp = $("defpage"); dp.textContent = "";
   for (const name of pageNames()) dp.append(new Option(name, name));
   dp.value = cfg.pages.has(cfg.settings.default_page) ? cfg.settings.default_page : pageNames()[0];
@@ -1025,6 +1044,36 @@ $("file").onchange = async e => {
   } catch (err) { status("Upload failed: " + err.message, "err"); }
 };
 
+// ---- export / import: everything in one .tar.gz ----
+$("export").onclick = async () => {
+  try {
+    const r = await fetch("/api/export", {headers: {"X-Token": TOKEN}});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status);
+    const name = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = name ? name[1] : "streamdock-backup.tar.gz";
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    const missing = +r.headers.get("X-Missing") || 0;
+    status("Exported" + (missing ? ` (${missing} picture${missing > 1 ? "s" : ""} not found)` : "")
+      + (dirty ? " — as last saved, without the unsaved changes" : ""), missing ? "err" : dirty ? "" : "ok");
+  } catch (e) { status("Export failed: " + e.message, "err"); }
+};
+$("import").onclick = () => $("importfile").click();
+$("importfile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  if (!confirm(`Replace all pages and settings by those in ${f.name}?\n\n`
+      + "A copy of the present config is kept beside it (config.toml.before-import-…). "
+      + "Keys can run commands: only import a file you trust.")) return;
+  try {
+    const r = await api("/api/import", {method: "POST", body: f});
+    await load();
+    const n = r.dropped.length;
+    status("Imported" + (n ? ` (${n} picture${n > 1 ? "s" : ""} missing in the file)` : ""), n ? "err" : "ok");
+  } catch (err) { status("Import failed: " + err.message, "err"); }
+};
+
 // ---- key combo recorder (xdotool / X keysym names) ----
 const NAMED = {Space: "space", Enter: "Return", NumpadEnter: "KP_Enter", Escape: "Escape", Tab: "Tab",
   Backspace: "BackSpace", Delete: "Delete", Insert: "Insert", Home: "Home", End: "End",
@@ -1095,6 +1144,16 @@ function renderGlobal() {
   $("gbg").value = hex(cfg.settings.bg, "#000000"); $("gfg").value = hex(cfg.settings.fg, "#ffffff");
   $("dock").classList.toggle("left-strip", cfg.settings.strip_side === "left");
   $("banner").value = cfg.settings.song_banner || "";
+  const after = cfg.settings.dim_after ? String(cfg.settings.dim_after) : "", list = $("dimafter");
+  list.querySelector("[data-own]")?.remove();
+  if (![...list.options].some(o => o.value === after)) {   // a time written into the file by hand
+    const o = new Option(`After ${after} minutes`, after);
+    o.dataset.own = "1"; list.add(o);
+  }
+  list.value = after;
+  const to = cfg.settings.dim_brightness ?? 10;
+  $("dimto").value = to; $("dimtov").textContent = to + "%";
+  $("dimbox").hidden = !after;
   $("dtap").value = cfg.settings.double_tap_ms ?? "";
 }
 $("dtap").oninput = e => {
@@ -1106,6 +1165,12 @@ $("banner").onchange = e => {
   if (e.target.value) cfg.settings.song_banner = e.target.value; else delete cfg.settings.song_banner;
   touch();
 };
+$("dimafter").onchange = e => {
+  if (e.target.value) cfg.settings.dim_after = +e.target.value; else delete cfg.settings.dim_after;
+  touch(); renderGlobal();
+};
+$("dimto").oninput = e => { cfg.settings.dim_brightness = +e.target.value;
+  $("dimtov").textContent = e.target.value + "%"; touch(); };
 $("bright").oninput = e => { cfg.settings.brightness = +e.target.value;
   $("brightv").textContent = e.target.value + "%"; touch(); };
 $("defpage").onchange = e => { cfg.settings.default_page = e.target.value; touch(); };

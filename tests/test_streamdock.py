@@ -2,6 +2,9 @@
 import io
 import json
 import os
+import socket
+import struct
+import tarfile
 import tempfile
 import threading
 import time
@@ -13,7 +16,8 @@ import urllib.request
 
 from PIL import Image
 
-from streamdock import apps, config, daemon, device, gui, icons, players, render, stats, status
+from streamdock import (apps, backup, config, daemon, device, gui, icons, idle, players, render,
+                        stats, status)
 from streamdock.render import Banner, render_song, render_tile, wrap_tiles
 
 
@@ -459,6 +463,294 @@ def player(name, status="Stopped", can=True, messenger=False):
             "status": status, "messenger": messenger,
             "state": {"CanControl": True, "CanPlay": can, "CanPause": can,
                       "CanGoNext": can, "CanGoPrevious": can}}
+
+
+class Dimming(unittest.TestCase):
+    def make(self, settings='dim_after = 1\ndim_brightness = 15\n'):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "c.toml")
+        with open(path, "w") as f:
+            f.write(f'[settings]\nbrightness = 70\n{settings}'
+                    '[pages.a.keys.0]\nbrightness = "-60"\n[pages.a.keys.1]\ncommand = "tap1"\n')
+        d = daemon.Daemon(path)
+        self.assertTrue(d.load_config())
+        d.dock, d.watcher = FakeDock(), object()
+        self.ran = []
+        d._spawn = self.ran.append
+        return d
+
+    def idle(self, d, seconds, touched=None):
+        """The watcher says: no input for this long."""
+        if touched is not None:
+            d.touched = time.monotonic() - touched
+        d.handle("idle", d.watcher, time.monotonic() - seconds)
+
+    def test_settings(self):
+        clean = lambda **s: config.clean_config({"settings": s})["settings"]
+        self.assertEqual(clean(dim_after=5, dim_brightness=20), {
+            "dim_after": 5, "dim_brightness": 20, "default_page": "main"})
+        self.assertEqual(clean(dim_after=0.004)["dim_after"], 0.1)
+        self.assertEqual(clean(dim_after=1e9, dim_brightness=500),
+                         {"dim_after": 1440, "dim_brightness": 100, "default_page": "main"})
+        for bad in (0, -3, True, "soon", None, float("nan")):
+            self.assertNotIn("dim_after", clean(dim_after=bad), bad)
+        for bad in (True, "low", None):
+            self.assertNotIn("dim_brightness", clean(dim_brightness=bad), bad)
+        self.assertEqual(clean(dim_brightness=0)["dim_brightness"], 0)
+        text = config.to_toml(config.clean_config({"settings": {"dim_after": 2.5}}))
+        self.assertEqual(tomllib.loads(text)["settings"]["dim_after"], 2.5)
+
+    def test_dims_and_comes_back(self):
+        d = self.make()
+        self.idle(d, 59, touched=500)
+        self.assertEqual((d.dimmed, d.dock.brightness), (False, None))
+        self.idle(d, 61, touched=30)                 # a key of the dock was used meanwhile
+        self.assertFalse(d.dimmed)
+        self.idle(d, 61, touched=61)
+        self.assertEqual((d.dimmed, d.dock.brightness), (True, 15))
+        self.idle(d, 62)
+        self.assertEqual(d.dock.brightness, 15)
+        self.idle(d, 0.2)                            # the mouse moved
+        self.assertEqual((d.dimmed, d.dock.brightness), (False, 70))
+
+    def test_key_press_lights_up_and_works(self):
+        d = self.make()
+        self.idle(d, 300, touched=300)
+        self.assertTrue(d.dimmed)
+        d.handle("key", 1, time.monotonic())
+        self.assertEqual((d.dimmed, d.dock.brightness, self.ran), (False, 70, ["tap1"]))
+        self.idle(d, 301)                            # the desktop saw nothing, the dock did
+        self.assertFalse(d.dimmed)
+        d.handle("key", 1, None)                     # a release is not a press
+        self.idle(d, 400, touched=61)
+        self.assertTrue(d.dimmed)
+
+    def test_never_brighter_than_normal(self):
+        d = self.make()
+        d.handle("key", 0, time.monotonic())         # brightness -60: now 10, below dim_brightness
+        self.assertEqual((d.brightness, d.dock.brightness), (10, 10))
+        self.idle(d, 300, touched=300)
+        self.assertEqual((d.dimmed, d.dock.brightness), (True, 10))
+        self.idle(d, 0)
+        self.assertEqual(d.dock.brightness, 10)
+
+    def test_default_level_and_off(self):
+        d = self.make('dim_after = 0.5\n')
+        self.idle(d, 31, touched=31)
+        self.assertEqual(d.dock.brightness, 10)
+        d = self.make('')
+        self.idle(d, 9999, touched=9999)
+        self.assertEqual((d.dimmed, d.dock.brightness), (False, None))
+
+    def test_reload_reconnect_and_reinit_keep_the_level(self):
+        d = self.make()
+        self.idle(d, 300, touched=300)
+        d.reinit()
+        self.assertEqual(d.dock.brightness, 15)
+        with open(d.config_path, "w") as f:
+            f.write('[settings]\nbrightness = 70\ndim_after = 1\ndim_brightness = 3\n[pages.a]\n')
+        d.handle("reload", None, None)
+        self.assertEqual(d.dock.brightness, 3)
+        with open(d.config_path, "w") as f:           # switched off while dimmed
+            f.write('[settings]\nbrightness = 70\n[pages.a]\n')
+        d.handle("reload", None, None)
+        d.update_dim()
+        self.assertEqual((d.dimmed, d.dock.brightness), (False, 70))
+
+    def test_silent_or_ended_watcher_lights_up(self):
+        d = self.make()
+        self.idle(d, 300, touched=300)
+        self.assertTrue(d.dimmed)
+        d.idle_heard -= daemon.IDLE_STALE + 1        # it hangs
+        d.update_dim()
+        self.assertEqual((d.dimmed, d.dock.brightness), (False, 70))
+        self.idle(d, 300)
+        self.assertTrue(d.dimmed)
+        with mock.patch.object(daemon, "log") as log:
+            d.handle("idle", object(), time.monotonic())        # from a watcher long gone
+            self.assertTrue(d.dimmed)
+            watcher = d.watcher
+            d.handle("idle-end", watcher, "no X display")
+            self.assertEqual((d.dimmed, d.dock.brightness, d.watcher), (False, 70, None))
+            d.handle("idle-end", watcher, "no X display")
+            d._watcher_failed("no X display")
+            said = [c.args[0] for c in log.call_args_list if "no X display" in c.args[0]]
+            self.assertEqual(len(said), 1)
+
+    def test_watcher_process(self):
+        d = self.make()
+        d.watcher = None
+        fake = os.path.join(os.path.dirname(d.config_path), "streamdock")
+        os.mkdir(fake)
+        open(os.path.join(fake, "__init__.py"), "w").close()
+        with open(os.path.join(fake, "idle.py"), "w") as f:
+            f.write('import sys, time\nprint(120000, flush=True)\nprint("junk", flush=True)\n'
+                    'time.sleep(float(sys.argv[1]) if len(sys.argv) > 1 else 30)\n'
+                    'print("error: gone", flush=True)\n')
+        d.touched -= 500
+        with mock.patch.object(idle, "__file__", os.path.join(fake, "idle.py")), \
+                mock.patch.object(daemon, "log"):
+            d.watch_idle()
+            proc = d.watcher
+            self.assertIsNotNone(proc)
+            d.watch_idle()
+            self.assertIs(d.watcher, proc)           # one is enough
+            d.handle(*d.events.get(timeout=10))
+            self.assertEqual((d.dimmed, d.dock.brightness), (True, 15))
+            d.cfg["settings"].pop("dim_after")       # switched off: it is stopped
+            d.watch_idle()
+            d.update_dim()
+            self.assertEqual((d.watcher, d.dimmed, d.dock.brightness), (None, False, 70))
+            self.assertEqual(proc.wait(timeout=10), -15)
+            kind, a, _ = d.events.get(timeout=10)
+            self.assertEqual((kind, a), ("idle-end", proc))
+            d.handle(kind, a, _)                     # not ours any more: nothing happens
+            self.assertEqual(d.watcher_error, "")
+            proc.stdout.close()
+
+    def test_reader(self):
+        with mock.patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}), \
+                mock.patch.object(idle, "x11_reader", side_effect=AssertionError), \
+                mock.patch.object(idle, "wayland_reader", side_effect=idle.IdleError("no")), \
+                mock.patch.object(idle, "bus_reader", return_value=lambda: 7):
+            self.assertEqual(idle.reader()(), 7)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE")}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(idle, "x11_reader", side_effect=idle.IdleError("no X display")), \
+                mock.patch.object(idle, "bus_reader", side_effect=idle.IdleError("no monitor")):
+            with self.assertRaisesRegex(idle.IdleError, "no X display; no monitor"):
+                idle.reader()
+        done = mock.Mock(returncode=0, stdout="t 4321\n", stderr="")
+        with mock.patch.object(idle.subprocess, "run", return_value=done) as run:
+            self.assertEqual(idle.bus_reader()(), 4321)
+            self.assertIn("org.gnome.Mutter.IdleMonitor", run.call_args.args[0])
+        failed = mock.Mock(returncode=1, stdout="", stderr="Call failed: no such name\n")
+        with mock.patch.object(idle.subprocess, "run", return_value=failed):
+            with self.assertRaises(idle.IdleError):
+                idle.bus_reader()
+
+
+    def compositor(self, globals_, answer=None, version=3):
+        """A pretend Wayland compositor on a socket; returns (environment, what it got, its end)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        srv = socket.socket(socket.AF_UNIX)
+        self.addCleanup(srv.close)
+        srv.bind(os.path.join(tmp.name, "wayland-7"))
+        srv.listen(1)
+        got, ends = [], []
+
+        def msg(obj, opcode, body=b""):
+            return struct.pack("=II", obj, (8 + len(body)) << 16 | opcode) + body
+
+        def text(s):
+            b = s.encode() + b"\0"
+            return struct.pack("=I", len(b)) + b + b"\0" * (-len(b) % 4)
+
+        def serve():
+            c = srv.accept()[0]
+            ends.append(c)
+            self.addCleanup(c.close)
+            buf = b""
+            while True:
+                try:
+                    data = c.recv(4096)
+                except OSError:
+                    return
+                if not data:
+                    return
+                buf += data
+                while len(buf) >= 8:
+                    obj, word = struct.unpack_from("=II", buf)
+                    if len(buf) < word >> 16:
+                        break
+                    body, buf = buf[8:word >> 16], buf[word >> 16:]
+                    got.append((obj, word & 0xFFFF, body))
+                    if (obj, word & 0xFFFF) == (1, 1):          # get_registry
+                        out = b"".join(msg(2, 0, struct.pack("=I", n) + text(i) + struct.pack("=I", version))
+                                       for n, i in globals_)
+                        c.sendall(out[:11])                     # arrives in pieces
+                        time.sleep(0.05)
+                        c.sendall(out[11:])
+                    elif (obj, word & 0xFFFF) == (1, 0):        # sync
+                        new, = struct.unpack("=I", body)
+                        if answer and new == 7:
+                            c.sendall(answer(msg, text))
+                        c.sendall(msg(new, 0, struct.pack("=I", 0)))
+        threading.Thread(target=serve, daemon=True).start()
+        env = {"XDG_RUNTIME_DIR": tmp.name, "WAYLAND_DISPLAY": "wayland-7"}
+        return env, got, ends, msg
+
+    def test_wayland(self):
+        env, got, ends, msg = self.compositor([(1, "wl_compositor"), (9, "wl_seat"),
+                                               (12, "ext_idle_notifier_v1"), (13, "wl_seat")])
+        with mock.patch.dict(os.environ, env):
+            w = idle.Wayland()
+        self.addCleanup(w.sock.close)
+        bind = lambda n, i, new, v: struct.pack("=II", n, len(i) + 1) + i.encode().ljust(
+            -(-(len(i) + 1) // 4) * 4, b"\0") + struct.pack("=II", v, new)
+        # version 2 of 3 on offer, and with it the request that goes by input alone
+        self.assertEqual(got[2:5], [(2, 0, bind(9, "wl_seat", 4, 1)),
+                                    (2, 0, bind(12, "ext_idle_notifier_v1", 5, 2)),
+                                    (5, 2, struct.pack("=III", 6, 1000, 4))])
+        env1, got1, _, _ = self.compositor([(9, "wl_seat"), (12, "ext_idle_notifier_v1")], version=1)
+        with mock.patch.dict(os.environ, env1):
+            self.addCleanup(idle.Wayland().sock.close)
+        self.assertEqual(got1[2:5], [(2, 0, bind(9, "wl_seat", 4, 1)),
+                                     (2, 0, bind(12, "ext_idle_notifier_v1", 5, 1)),
+                                     (5, 1, struct.pack("=III", 6, 1000, 4))])
+        self.assertEqual(w.read(), 0)
+        ends[0].sendall(msg(4, 0, struct.pack("=I", 3)) + msg(6, 0))    # seat news, then idled
+        time.sleep(0.3)
+        self.assertTrue(1000 <= w.read() < 3000)
+        time.sleep(0.2)
+        self.assertGreaterEqual(w.read(), 1150)
+        ends[0].sendall(msg(6, 1))                                      # resumed
+        time.sleep(0.2)
+        self.assertEqual(w.read(), 0)
+        ends[0].shutdown(socket.SHUT_RDWR)
+        time.sleep(0.2)
+        with self.assertRaisesRegex(idle.IdleError, "went away"):
+            w.read()
+
+    def test_wayland_without_it(self):
+        env, *_ = self.compositor([(1, "wl_compositor"), (9, "wl_seat")])
+        with mock.patch.dict(os.environ, env):
+            with self.assertRaisesRegex(idle.IdleError, "does not offer"):
+                idle.Wayland()
+        env, *_ = self.compositor(
+            [(9, "wl_seat"), (12, "ext_idle_notifier_v1")],
+            lambda msg, text: msg(1, 0, struct.pack("=II", 5, 0) + text("invalid seat")))
+        with mock.patch.dict(os.environ, env):
+            with self.assertRaisesRegex(idle.IdleError, "invalid seat"):
+                idle.Wayland()
+        with mock.patch.dict(os.environ, {**env, "WAYLAND_DISPLAY": "nothing-there"}):
+            with self.assertRaisesRegex(idle.IdleError, "Wayland: "):
+                idle.Wayland()
+
+
+    def test_one_slow_answer_is_forgiven(self):
+        answers = iter([5, idle.IdleError("slow"), 7, idle.IdleError("gone")])
+        clock = [0.0]
+
+        def read():
+            a = next(answers, idle.IdleError("gone"))
+            if isinstance(a, Exception):
+                raise a
+            return a
+
+        def sleep(s):
+            clock[0] += 1.5
+        out = io.StringIO()
+        with mock.patch.object(idle, "reader", return_value=read), \
+                mock.patch.object(idle.time, "sleep", sleep), \
+                mock.patch.object(idle.time, "monotonic", lambda: clock[0] + 100), \
+                mock.patch("sys.stdout", out):
+            self.assertEqual(idle.main(), 3)
+        self.assertEqual(out.getvalue().split("\n")[:3], ["5", "7", "error: gone"])
+        self.assertGreater(clock[0], idle.PATIENCE)
 
 
 class Players(unittest.TestCase):
@@ -1039,6 +1331,244 @@ class Gui(unittest.TestCase):
         self.assertEqual(self.call("/api/appicon?id=no-such.desktop", b"")[0], 200)
         self.assertEqual(json.loads(self.call("/api/glyphs?family=")[1]), {"chars": [], "found": False})
         self.assertEqual(self.call("/api/config", b"[1,2]")[0], 400)
+
+
+class Backup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+
+    def png(self, name, colour):
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Image.new("RGB", (20, 20), colour).save(path)
+        return path
+
+    def source(self):
+        a, b = self.png("pics/a.png", "red"), self.png("other/a.png", "blue")
+        cfg = os.path.join(self.dir, "src", "config.toml")
+        config.save_config(cfg, {"settings": {"brightness": 33, "dim_after": 5}, "pages": [
+            ["main", {"keys": {"0": {"icon": a, "label": "A", "command": "true"},
+                               "1": {"icon": b}, "2": {"icon": a},
+                               "3": {"icon": "builtin:play"}, "4": {"icon": "glyph:x"},
+                               "5": {"icon": "/nowhere/gone.png", "label": "G"}},
+                      "strip": {"0": {"icon": b, "live": "date"}}}],
+            ["2", {"keys": {"7": {"label": "x", "double": {"page": "main"}}}}]]})
+        return cfg
+
+    def members(self, data):
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+            return {m.name: tar.extractfile(m).read() for m in tar}
+
+    def pack(self, files, **kw):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                for k, v in kw.get(name, {}).items():
+                    setattr(info, k, v)
+                tar.addfile(info, io.BytesIO(data) if info.isfile() else None)
+        return out.getvalue()
+
+    def test_round_trip(self):
+        src = self.source()
+        data, info = backup.export_config(src)
+        self.assertEqual(info, {"icons": 2, "missing": ["/nowhere/gone.png"]})
+        got = self.members(data)
+        names = sorted(n for n in got if n.startswith("icons/"))
+        self.assertEqual(len(names), 2)
+        self.assertEqual(names[1], "icons/a.png")
+        self.assertRegex(names[0], r"^icons/a-[0-9a-f]{8}\.png$")
+        packed = tomllib.loads(got["config.toml"].decode())
+        self.assertEqual(packed["pages"]["main"]["keys"]["0"]["icon"],
+                         packed["pages"]["main"]["keys"]["2"]["icon"])
+        self.assertNotIn(self.dir, got["config.toml"].decode())     # no path of this computer
+        manifest = json.loads(got[backup.MANIFEST])
+        self.assertEqual((manifest["format"], ["icons/" + n for n in manifest["icons"]]), (1, names))
+
+        dst = os.path.join(self.dir, "dst", "config.toml")
+        os.makedirs(os.path.dirname(dst))
+        with open(dst, "w") as f:
+            f.write('[pages.old.keys.0]\nlabel = "old"\n')
+        done = backup.import_config(dst, data)
+        self.assertEqual((done["icons"], done["dropped"]), (2, []))
+        self.assertRegex(done["kept"], r"/dst/config\.toml\.before-import-\d{8}-\d{6}$")
+        with open(done["kept"]) as f:
+            self.assertIn("old", f.read())
+        new, old = config.load_config(dst), config.load_config(src)
+        self.assertEqual(list(new["pages"]), ["main", "2"])
+        self.assertEqual(new["settings"], old["settings"])
+        keys, was = new["pages"]["main"]["keys"], old["pages"]["main"]["keys"]
+        icon_dir = os.path.join(self.dir, "dst", "icons")
+        for k in ("0", "1", "2"):
+            path = os.path.expanduser(keys[k]["icon"])
+            self.assertEqual(os.path.dirname(path), icon_dir)
+            self.assertEqual(Image.open(path).convert("RGB").getpixel((5, 5)),
+                             Image.open(was[k]["icon"]).convert("RGB").getpixel((5, 5)))
+        self.assertEqual(keys["0"]["icon"], keys["2"]["icon"])
+        self.assertNotEqual(keys["0"]["icon"], keys["1"]["icon"])
+        self.assertEqual(keys["5"], was["5"])               # a path that was not packed stays
+        self.assertEqual({k: v for k, v in keys["0"].items() if k != "icon"},
+                         {"label": "A", "command": "true"})
+        self.assertEqual(new["pages"]["2"], old["pages"]["2"])
+        # there and back again: the same files, names do not grow
+        again = backup.import_config(dst, backup.export_config(dst)[0])
+        self.assertEqual(again["config"], new)
+        self.assertEqual(len(os.listdir(icon_dir)), 2)
+
+    def test_bad_archives(self):
+        dst = os.path.join(self.dir, "config.toml")
+        with open(dst, "w") as f:
+            f.write('[pages.keep.keys.0]\nlabel = "keep"\n')
+        toml = b'[pages.p.keys.0]\nicon = "icons/x.png"\nlabel = "L"\n'
+        ok = b'{"format": 1}'
+        pax = tarfile.TarInfo("x")
+        pax.type, pax.size = tarfile.XHDTYPE, 3 * 1024 ** 3     # claims 3 GB of header
+        bomb = io.BytesIO()
+        with tarfile.open(fileobj=bomb, mode="w:gz") as tar:
+            tar.fileobj.write(pax.tobuf(tarfile.USTAR_FORMAT))
+            for _ in range(300):
+                tar.fileobj.write(bytes(1024 * 1024))
+        bad = {
+            "claims a huge header": bomb.getvalue(),
+            "much that is not wanted": self.pack({backup.MANIFEST: ok, "config.toml": toml, **{
+                f"junk{i}": bytes(7 * 1024 * 1024) for i in range(11)}}),
+            "no manifest": self.pack({"config.toml": toml}),
+            "another program's": self.pack({backup.MANIFEST: b'{"name": "x"}', "config.toml": toml}),
+            "no pages": self.pack({backup.MANIFEST: ok, "config.toml": b"x = 1\n"}),
+            "pages of another kind": self.pack({backup.MANIFEST: ok, "config.toml": b"pages = 1\n"}),
+            "no archive": b"hello",
+            "cut off": backup.export_config(dst)[0][:40],
+            "no config": self.pack({backup.MANIFEST: ok, "icons/x.png": b"1"}),
+            "bad toml": self.pack({backup.MANIFEST: ok, "config.toml": b"[pages"}),
+            "newer": self.pack({backup.MANIFEST: b'{"format": 2}', "config.toml": toml}),
+            "huge": self.pack({backup.MANIFEST: ok, "config.toml": toml,
+                               "icons/x.png": b"0" * (backup.MAX_FILE + 1)}),
+            "config is a link": self.pack({backup.MANIFEST: ok, "config.toml": b""},
+                                          **{"config.toml": {"type": tarfile.SYMTYPE,
+                                                             "linkname": "/etc/passwd"}}),
+        }
+        for what, data in bad.items():
+            with self.assertRaises(backup.BackupError, msg=what):
+                backup.import_config(dst, data)
+        self.assertEqual(list(config.load_config(dst)["pages"]), ["keep"])
+        self.assertEqual(os.listdir(self.dir), ["config.toml"])     # nothing was written
+
+    def test_only_what_belongs_is_taken(self):
+        dst = os.path.join(self.dir, "c", "config.toml")
+        buf = io.BytesIO()
+        Image.new("RGB", (8, 8), "green").save(buf, "PNG")
+        toml = (b'[pages.p.keys.0]\nicon = "icons/ok.png"\n[pages.p.keys.1]\nicon = "icons/text.png"\n'
+                b'[pages.p.keys.2]\nicon = "icons/absent.png"\nlabel = "still here"\n'
+                b'[pages.p.keys.3]\nicon = "icons/../../evil.png"\n'
+                b'[pages.p.keys.4]\nicon = "~/pictures/mine.png"\n'
+                b'[pages.p.keys.5]\nicon = "icons/own.png"\n')     # a path of the user's, not packed
+        listed = ["ok.png", "text.png", "absent.png", "../../evil.png", 7]
+        data = self.pack({backup.MANIFEST: json.dumps({"format": 1, "icons": listed}).encode(),
+                          "./config.toml": toml, "icons/ok.png": buf.getvalue(),
+                          "icons/text.png": b"not a picture", "../evil.png": buf.getvalue(),
+                          "icons/../../evil.png": buf.getvalue(), "/abs.png": buf.getvalue(),
+                          "icons/sub/deep.png": buf.getvalue(), "readme.txt": b"hi"})
+        done = backup.import_config(dst, data)
+        self.assertEqual(done["icons"], 1)
+        self.assertEqual(sorted(done["dropped"]), ["../../evil.png", "absent.png", "text.png"])
+        self.assertEqual(done["kept"], "")
+        keys = done["config"]["pages"]["p"]["keys"]
+        self.assertEqual(keys["2"], {"label": "still here"})
+        self.assertNotIn("3", keys)
+        self.assertEqual(keys["4"], {"icon": "~/pictures/mine.png"})
+        self.assertEqual(keys["5"], {"icon": "icons/own.png"})
+        found = sorted(os.path.relpath(os.path.join(d, f), self.dir)
+                       for d, _, fs in os.walk(self.dir) for f in fs)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0], "c/config.toml")
+        self.assertRegex(found[1], r"^c/icons/ok-[0-9a-f]{8}\.png$")
+
+    def test_export_takes_pictures_only(self):
+        secret = os.path.join(self.dir, "id_rsa")
+        with open(secret, "w") as f:
+            f.write("PRIVATE KEY")
+        os.mkfifo(os.path.join(self.dir, "pipe"))
+        big = self.png("big.png", "red")
+        Image.new("RGB", (900, 600), "teal").save(big)
+        jpg = os.path.join(self.dir, "photo.jpg")
+        Image.new("RGB", (300, 300), "navy").save(jpg)
+        cfg = os.path.join(self.dir, "c", "config.toml")
+        paths = [secret, os.path.join(self.dir, "pipe"), "/dev/zero", self.dir, "relative/x.png",
+                 big, jpg]
+        config.save_config(cfg, {"pages": [["p", {"keys": {
+            str(i): {"icon": p} for i, p in enumerate(paths)}}]]})
+        data, info = backup.export_config(cfg)
+        self.assertEqual((info["icons"], info["missing"]), (2, paths[:5]))
+        got = self.members(data)
+        self.assertEqual(sorted(n for n in got if n.startswith("icons/")),
+                         ["icons/big.png", "icons/photo.png"])
+        self.assertNotIn(b"PRIVATE", b"".join(got.values()))
+        with Image.open(io.BytesIO(got["icons/big.png"])) as img:
+            self.assertEqual((img.format, max(img.size)), ("PNG", 256))
+        with self.assertRaises(OSError):                 # nothing saved yet: nothing to export
+            backup.export_config(os.path.join(self.dir, "none.toml"))
+
+    def test_disk_trouble_stops_the_import(self):
+        src = self.source()
+        data = backup.export_config(src)[0]
+        dst = os.path.join(self.dir, "d", "config.toml")
+        config.save_config(dst, {"pages": [["keep", {}]]})
+        with open(os.path.join(self.dir, "d", "icons"), "w") as f:      # a file in the way
+            f.write("x")
+        with self.assertRaises(OSError):
+            backup.import_config(dst, data)
+        self.assertEqual(list(config.load_config(dst)["pages"]), ["keep"])
+
+    def test_editor_and_command_line(self):
+        src = self.source()
+        srv = gui.make_server(src)
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def call(path, data=None, token=True):
+            req = urllib.request.Request(base + path, data=data)
+            if token:
+                req.add_header("X-Token", srv.token)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, r.read(), r.headers
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), e.headers
+        self.assertEqual(call("/api/export", token=False)[0], 403)
+        code, data, headers = call("/api/export")
+        self.assertEqual((code, headers["X-Icons"], headers["X-Missing"]), (200, "2", "1"))
+        self.assertRegex(headers["Content-Disposition"],
+                         r'^attachment; filename="streamdock-backup-\d{4}-\d\d-\d\d\.tar\.gz"$')
+        self.assertIn("config.toml", self.members(data))
+        self.assertEqual(call("/api/import", data, token=False)[0], 403)
+        self.assertEqual(call(f"/api/import?t={srv.token}", data, token=False)[0], 403)
+        code, body, _ = call("/api/import", b"junk")
+        self.assertEqual(code, 400)
+        self.assertIn("not a Stream Dock export", json.loads(body)["error"])
+        config.save_config(src, {"pages": [["gone", {}]]})
+        code, body, _ = call("/api/import", data)
+        answer = json.loads(body)
+        self.assertEqual((code, [p[0] for p in answer["config"]["pages"]], answer["icons"]),
+                         (200, ["main", "2"], 2))
+        self.assertEqual(os.path.dirname(os.path.expanduser(
+            answer["config"]["pages"][0][1]["keys"]["0"]["icon"])), srv.icon_dir)
+
+        from streamdock import __main__ as cli
+        out = os.path.join(self.dir, "out.tar.gz")
+        other = os.path.join(self.dir, "cli", "config.toml")
+        with mock.patch("sys.stdout", io.StringIO()) as said, mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(cli.main(["export", out, "-c", src]), 0)
+            self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+            self.assertEqual(cli.main(["export", out + "2", "-c", out + ".none"]), 1)
+            self.assertEqual(cli.main(["import", out, "-c", other]), 0)
+            self.assertIn("imported 2 page(s) and 2 picture(s)", said.getvalue())
+            self.assertEqual(cli.main(["import", src, "-c", other]), 1)     # not an archive
+        self.assertEqual(list(config.load_config(other)["pages"]), ["main", "2"])
 
 
 if __name__ == "__main__":

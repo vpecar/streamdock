@@ -51,6 +51,8 @@
 # [settings] holds brightness (0-100), default_page, and default bg / fg / font for
 # all keys. strip_side = "left" or "right" says where the three small slots are (used by the
 # editor and by song_banner).
+# dim_after = 5 turns the dock down to dim_brightness (0-100, 10 unless set) when mouse, keyboard
+# and the dock's keys have been left alone for that many minutes; any of them brings it back.
 # song_banner = "bottom" shows artist and title across that row (top, middle or bottom) once
 # when a new song starts; pressing any key ends it early.
 # ignore_messengers = false lets `media` also pick Viber, Telegram, Discord and the like.

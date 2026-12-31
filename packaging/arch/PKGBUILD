@@ -1,7 +1,7 @@
 # Maintainer: vpecar <vlad@minimax-converter.com>
 # To build from a checkout, run packaging/build-arch.sh instead of makepkg.
 pkgname=streamdock
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='Driver, daemon and key editor for the Mirabox Stream Dock 293S'
 arch=('any')
@@ -9,6 +9,7 @@ url='https://github.com/vpecar/streamdock'
 license=('MIT')
 depends=('python>=3.11' 'python-pillow' 'fontconfig' 'ttf-font' 'hicolor-icon-theme' 'systemd')
 optdepends=('xdotool: key combos and typed text (X11 only)'
+            'libxss: dim the dock when the computer is idle (X11)'
             'xdg-utils: open websites and files from a key')
 install=streamdock.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

@@ -27,7 +27,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.11), python3-pil, fontconfig
-Recommends: xdotool, xdg-utils, xdg-user-dirs
+Recommends: xdotool, xdg-utils, xdg-user-dirs, libxss1
 Installed-Size: $kb
 Maintainer: $maintainer
 Homepage: https://github.com/vpecar/streamdock

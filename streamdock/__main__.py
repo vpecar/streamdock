@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import threading
 import time
@@ -25,6 +26,12 @@ def main(argv=None) -> int:
                    help="quit when the editor page is closed (used by the menu launcher)")
     r = sub.add_parser("run", help="run the daemon")
     r.add_argument("-c", "--config", default=DEFAULT_CONFIG)
+    x = sub.add_parser("export", help="write the config and its key pictures to a .tar.gz")
+    x.add_argument("file", nargs="?", help="default: streamdock-backup-<date>.tar.gz here")
+    x.add_argument("-c", "--config", default=DEFAULT_CONFIG)
+    y = sub.add_parser("import", help="replace the config by one from an export")
+    y.add_argument("file")
+    y.add_argument("-c", "--config", default=DEFAULT_CONFIG)
     b = sub.add_parser("brightness", help="set brightness 0-100")
     b.add_argument("percent", type=int)
     sub.add_parser("clear", help="blank all keys")
@@ -51,6 +58,32 @@ def main(argv=None) -> int:
         if args.cmd == "gui":
             from .gui import serve
             serve(args.config, args.port, not args.no_browser, args.exit_when_closed)
+            return 0
+        if args.cmd == "export":
+            from . import backup
+            data, info = backup.export_config(args.config)
+            path = args.file or backup.default_name()
+            # like the config itself: commands in it may contain secrets
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            print(f"wrote {path}: the config and {info['icons']} picture(s)")
+            for icon in info["missing"]:
+                print(f"not included, no picture that can be read: {icon}", file=sys.stderr)
+            return 0
+        if args.cmd == "import":
+            from . import backup
+            with open(args.file, "rb") as f:
+                data = f.read(backup.MAX_TOTAL + 1)
+            if len(data) > backup.MAX_TOTAL:
+                raise ValueError("the archive is too large")
+            done = backup.import_config(args.config, data)
+            print(f"imported {len(done['config']['pages'])} page(s) and {done['icons']} picture(s)")
+            if done["kept"]:
+                print(f"the config it replaced is kept as {done['kept']}")
+            for icon in done["dropped"]:
+                print(f"picture left out, not in the archive or not a picture: {icon}",
+                      file=sys.stderr)
             return 0
         image = None
         if args.cmd == "image":

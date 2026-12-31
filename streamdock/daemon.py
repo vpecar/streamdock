@@ -14,7 +14,7 @@ import time
 from .config import BANNERS, DEFAULT_CONFIG, WIDE, clip_label, ensure_config, load_config
 from .device import (KEY_COUNT, KEY_SIZE, SLOT_COUNT, STRIP_COUNT, STRIP_SIZE, StreamDock,
                      StreamDockError, encode_image, find_devices)
-from . import apps, icons, players, render, stats, status
+from . import apps, icons, idle, players, render, stats, status
 from .render import Banner, render_song, render_tile
 
 SONG_EVERY = 2.0      # seconds between looks at what is playing, on pages that show it
@@ -22,6 +22,8 @@ FRAME = 0.1           # seconds between pictures of a scrolling banner
 ART_RETRY = 15.0      # seconds until a cover that could not be downloaded is tried again
 STATUS_EVERY = 5.0    # seconds between looks whether the status file is still in place
 SHIFT_TIMEOUT = 5.0   # seconds an armed shift key waits for the next key
+IDLE_RETRY = 30.0     # seconds until the idle watcher is started again after it gave up
+IDLE_STALE = 10.0     # seconds without word from the idle watcher after which it is not believed
 _SESSION_VARS = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
                  "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
 
@@ -81,6 +83,12 @@ class Daemon:
         self.wanted: tuple | None = None    # (state, extra) to report
         self.reported: tuple | None = None  # what was written last
         self.status_due, self.status_error = 0.0, ""
+        self.dimmed = False                 # brightness is down because nobody is there
+        self.idle_since: float | None = None    # monotonic time of the last input the desktop saw
+        self.idle_heard = 0.0               # when the idle watcher last said so
+        self.touched = time.monotonic()     # when a key of the dock was last pressed
+        self.watcher: subprocess.Popen | None = None    # python -m streamdock.idle
+        self.watcher_due, self.watcher_error = 0.0, ""
         self.stop = False
 
     # ---- config ----------------------------------------------------------
@@ -191,8 +199,86 @@ class Daemon:
     def reinit(self) -> None:
         """Bring the panel back to a known state and repaint everything."""
         self.dock.wake()
-        self.dock.set_brightness(self.brightness)
+        self.dock.set_brightness(self.shown_brightness())
         self.draw_page(force=True)
+
+    # ---- dimming while nobody is at the computer --------------------------
+    def dim_after(self) -> float:
+        """Seconds without input until the dock dims, 0: never."""
+        return self.cfg["settings"].get("dim_after", 0) * 60
+
+    def shown_brightness(self) -> int:
+        if not self.dimmed:
+            return self.brightness
+        return min(self.brightness, self.cfg["settings"].get("dim_brightness", 10))
+
+    def update_dim(self) -> None:
+        """Dim or light up, by how long mouse, keyboard and the dock's keys were left alone."""
+        now, after = time.monotonic(), self.dim_after()
+        known = self.idle_since is not None and now - self.idle_heard <= IDLE_STALE
+        dim = bool(after and known and now - max(self.idle_since, self.touched) >= after)
+        if dim == self.dimmed:
+            return
+        self.dimmed = dim
+        if dim:
+            log(f"nobody there for {self.cfg['settings']['dim_after']:g} min: "
+                f"brightness {self.shown_brightness()}%")
+        else:
+            log(f"brightness back to {self.brightness}%")
+        if self.dock:
+            self.dock.set_brightness(self.shown_brightness())
+
+    def watch_idle(self) -> None:
+        """Keep the idle watcher running while dimming is wanted, and only then."""
+        if not self.dim_after():
+            self.stop_watcher()
+            self.watcher_due, self.watcher_error = 0.0, ""
+            return
+        if self.watcher or time.monotonic() < self.watcher_due:
+            return
+        self.watcher_due = time.monotonic() + IDLE_RETRY
+        env = self._env()
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+            os.path.dirname(os.path.dirname(os.path.abspath(idle.__file__))),
+            env.get("PYTHONPATH"))))
+        try:
+            proc = subprocess.Popen([sys.executable, "-P", "-m", "streamdock.idle"], env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True, errors="replace")
+        except (OSError, ValueError) as e:
+            self._watcher_failed(str(e))
+            return
+        self.watcher = proc
+        threading.Thread(target=self._read_idle, args=(proc,), daemon=True).start()
+
+    def _read_idle(self, proc) -> None:
+        error = ""
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if line.isdigit():
+                    self.events.put(("idle", proc, time.monotonic() - int(line) / 1000))
+                elif line.startswith("error:"):
+                    error = line[6:].strip()
+        except (OSError, ValueError):
+            pass
+        finally:
+            proc.wait()
+            self.events.put(("idle-end", proc, error or f"it stopped ({proc.returncode})"))
+
+    def stop_watcher(self) -> None:
+        proc, self.watcher = self.watcher, None
+        self.idle_since = None
+        if proc:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def _watcher_failed(self, why: str) -> None:
+        if why != self.watcher_error:       # say it once, not at every try
+            log(f"cannot tell whether somebody is at the computer, so the dock stays bright: {why}")
+            self.watcher_error = why
 
     # ---- actions ---------------------------------------------------------
     def _env(self) -> dict:
@@ -383,7 +469,7 @@ class Daemon:
             v = c["brightness"]
             n = self.brightness + int(v) if v[0] in "+-" else int(v)
             self.brightness = max(0, min(100, n))
-            self.dock.set_brightness(self.brightness)
+            self.dock.set_brightness(self.shown_brightness())
         if "page" in c:
             self.switch_page(c["page"])
 
@@ -534,7 +620,7 @@ class Daemon:
             dock.on_key = lambda slot, pressed: self.events.put(
                 ("key", slot, time.monotonic() if pressed else None))
             dock.on_disconnect = lambda d=dock: self.events.put(("gone", d, None))
-            dock.start(brightness=self.brightness)
+            dock.start(brightness=self.shown_brightness())
             self.dock = dock
             self.sent.clear()
             self.draw_page(force=True)
@@ -598,10 +684,13 @@ class Daemon:
                 log(f"I/O error: {e}")
                 self.drop()
                 retry_at = time.monotonic() + 1
+        self.stop_watcher()
         if self.dock:
             self.dock.close(blank=True)
 
     def step(self) -> None:
+        self.watch_idle()
+        self.update_dim()
         if self.dock:
             self.poll_live()
             self.poll_song()
@@ -637,11 +726,24 @@ class Daemon:
                 self.reinit()
         elif kind == "key":
             if b and self.dock:          # b: when it was pressed, None for a release
+                self.touched = time.monotonic()
+                self.update_dim()           # a dimmed dock lights up, and the key works as usual
                 covered = bool(self.banner)
                 self.stop_banner()          # the press works as usual, and ends the banner
                 self.press(a, b)
                 if covered and self.dock:
                     self.draw_page()
+        elif kind == "idle":
+            if a is self.watcher:
+                self.idle_since, self.idle_heard = b, time.monotonic()
+                self.watcher_error = ""
+                self.update_dim()
+        elif kind == "idle-end":
+            if a is self.watcher:
+                self.watcher = None
+                self.idle_since = None
+                self._watcher_failed(b)
+                self.update_dim()
         elif kind == "live":
             self.live_busy.discard(a)
             if self.live_text.get(a) != b:

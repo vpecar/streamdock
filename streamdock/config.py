@@ -153,6 +153,12 @@ def clean_config(raw) -> dict:
     if not isinstance(rs.get("double_tap_ms"), bool) and (
             n := _num(rs.get("double_tap_ms"), 100, 1000, integer=True)) is not None:
         settings["double_tap_ms"] = n
+    if not isinstance(rs.get("dim_after"), bool) and (
+            n := _num(rs.get("dim_after"), 0, 1440)):       # minutes; 0 or absent: never
+        settings["dim_after"] = max(0.1, round(n, 2))
+    if not isinstance(rs.get("dim_brightness"), bool) and (
+            n := _num(rs.get("dim_brightness"), 0, 100, integer=True)) is not None:
+        settings["dim_brightness"] = n
     if isinstance(rs.get("ignore_messengers"), bool):
         settings["ignore_messengers"] = rs["ignore_messengers"]
     if rs.get("song_banner") in BANNERS:
